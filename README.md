@@ -9,15 +9,39 @@ and [StrategySphere AI](https://github.com/IshaanS0112/StrategySphere-AI) —
 from `git push` to a health-checked, publicly reachable URL, with automatic
 rollback when a deploy is bad.
 
+![Architecture](docs/diagrams/architecture.svg)
+
+---
+
+## It runs
+
+Screenshots below are FinSight 360 served by the images this pipeline builds,
+running under `make up` — which reproduces the ECS task shape locally with
+`network_mode: service:api`, so one nginx config serves both local and
+production.
+
+| | |
+|---|---|
+| ![Dashboard](docs/images/app-dashboard.png) | ![Company detail](docs/images/app-company-detail.png) |
+
+```console
+$ curl -s localhost:8080/api/health | jq
+{
+  "status": "healthy",
+  "checks": { "database": "ok" },
+  "commit": "demo1234",
+  "service": "finsight"
+}
 ```
-git push ──► lint ──► test ──► build ──► Trivy scan ──► ECR ──► ECS ──► health ──► live
-                                                                         │
-                                                          fails ─────────┘
-                                                            │
-                                              circuit breaker rolls back,
-                                              previous version never stops
-                                              serving traffic
-```
+
+That `commit` field is how you tell, from outside, exactly which revision is
+serving traffic — and it is what the pipeline's smoke test asserts on.
+
+---
+
+## When a deploy is bad
+
+![Rollback](docs/diagrams/rollback.svg)
 
 ---
 
@@ -33,8 +57,15 @@ git push ──► lint ──► test ──► build ──► Trivy scan ─�
 | **Automatic rollback** | ECS deployment circuit breaker, `rollback = true`. Not hand-rolled — see below |
 | **Real health checks** | `/health` opens a database connection and returns **503** if it fails, and reports the deployed commit SHA |
 | **Secrets** | AWS Secrets Manager, referenced by ARN, injected by the ECS agent at task start. Never in an image, never a plaintext env var |
-| **Observability** | 7 CloudWatch alarms, a dashboard, structured JSON access logs, 7-day retention |
-| **Cost control** | Budget alarms applied *before* any billable resource. No NAT gateway, no EKS, Fargate Spot, one-command teardown |
+| **Observability** | 7 fixed-threshold CloudWatch alarms, a dashboard, structured JSON access logs, 7-day retention |
+| **SLO burn-rate alarms** | Error budget against a 99% availability SLO, fast (14.4x/1h) and slow (6x/6h) windows. Metric math over ALB metrics AWS already publishes — **no custom metric, no added cost** |
+| **Supply chain** | Trivy gates on HIGH/CRITICAL, an SPDX SBOM per image, and **keyless `cosign` signing** via GitHub OIDC → Fulcio → Rekor. The deploy job verifies the signature *and the certificate identity* before ECS is told to run anything |
+| **Policy as code** | `checkov` for generic misconfiguration plus `policy/*.rego` — rules encoding *this project's* claims. Every rule has a fixture it must reject, and `--self-test` proves it does |
+| **Drift detection** | Weekly `terraform plan -detailed-exitcode`. Opens one issue on drift, comments on it while it persists, closes it when reality matches state again |
+| **Multi-environment** | One tfvars file and one state key per environment. `dev` gets a wider OIDC trust policy and its own role, because a looser boundary must not be the same boundary |
+| **TLS, on a switch** | Set a domain and a zone: ACM with DNS validation, `:443`, host-header routing per service, `:80` → 301. Off by default because the prerequisite is a domain |
+| **Cost control** | Budget alarms applied *before* any billable resource, plus AWS Cost Anomaly Detection. Fargate Spot, one-command teardown, and `make cost` to price a config before applying it |
+| **Expensive options, off by default** | NAT gateway, private subnets, VPC endpoints, WAF, flow logs, ALB access logs, multi-AZ RDS, Performance Insights, enhanced monitoring — all built, all gated, each naming its price. Default apply is unchanged at ~$0.033/hour; everything on is ~$254/month, and `make cost` prints both |
 
 ---
 
@@ -110,6 +141,22 @@ Fargate bill.
 combined, and the classic surprise bill. Public subnets with security groups
 chained by ID instead. A real tradeoff, documented rather than hidden.
 
+**The documented claims are executable.** Every sentence above is also a rule
+in [`policy/autodeployx.rego`](policy/autodeployx.rego). "There is no NAT
+gateway", "tags are immutable", "the circuit breaker is on", "no secret is a
+plaintext environment variable" — a claim in prose rots the first time somebody
+edits the Terraform, and a claim in a policy file fails the build. Each rule has
+a fixture in `policy/fixtures/` that it must reject, because a policy that has
+never failed is a policy nobody has verified.
+
+**Nothing in this repo is trusted to be correct because it looks correct.** The
+manifest validator is fed twelve broken manifests and must reject all twelve.
+The policy rules are fed thirteen broken Terraform files. The patches are
+re-applied to a fresh clone of each target repo and the suites re-run. That
+discipline is the actual claim the project makes — see
+[`docs/adr/`](docs/adr/README.md) for the fourteen decisions and what each one
+cost.
+
 ---
 
 ## Repository layout
@@ -119,7 +166,8 @@ chained by ID instead. A real tradeoff, documented rather than hidden.
   deploy.yml            main pipeline — matrix over services/services.json
   rollback.yml          workflow_dispatch, takes a SHA, redeploys that image
   terraform-plan.yml    plan posted as a PR comment; never applies
-  ci.yml                lints this repo — actionlint, shellcheck, hadolint
+  ci.yml                lints this repo + runs the policy gate
+  drift.yml             weekly `plan -detailed-exitcode`; opens an issue on drift
 docker/
   Dockerfile.api        multi-stage FastAPI
   Dockerfile.frontend   Vite build -> nginx
@@ -130,22 +178,34 @@ services/services.json  single source of truth, read by CI *and* Terraform
 terraform/
   bootstrap/            S3 + DynamoDB state backend (local state, by necessity)
   modules/              networking · ecr · iam · rds · alb · ecs-service · observability · budgets
+  envs/                 one tfvars + one state key per environment
+policy/
+  autodeployx.rego      this project's rules about ITSELF, run with conftest
+  fixtures/             deliberately broken Terraform each rule must reject
+load/smoke.js           k6 profiles — ramp, stress, soak, with thresholds
 patches/                changes required in the deployed repos, as reviewable diffs
 scripts/
-  bootstrap-state.sh    step 1 of setup
+  bootstrap-state.sh    step 1 of setup, per environment
   init-databases.sh     one-time DB + least-privilege role creation
   seed-images.sh        first push, so the services come up without a pipeline run
   deploy.sh             register task def, update service, poll rolloutState
   smoke-test.sh         verify the LIVE url, including that the SHA matches
+  validate-manifest.sh  services.json schema gate — with a --self-test
+  policy-check.sh       conftest + checkov — with a --self-test
+  load-test.sh          k6 against a live URL, appends the result to docs/
+  export-metrics.sh     CloudWatch -> NDJSON, for anything that wants the stream
   measure-image-size.sh baseline vs optimised, measured not estimated
   teardown.sh           terraform destroy, with guardrails
   local-up.sh           run a service locally with the pipeline's images
 docs/
+  adr/                  14 architecture decision records
   architecture.md       decisions and their defences
   runbook.md            "the deploy failed, what do I do"
   cost-breakdown.md     honest monthly accounting
   setup.md              end to end on a fresh account
   image-size-report.md  measurement template — deliberately unfilled
+  load-test-report.md   generated by scripts/load-test.sh from real runs
+Makefile                make help
 ```
 
 ---
@@ -155,25 +215,43 @@ docs/
 Full walkthrough: [`docs/setup.md`](docs/setup.md).
 
 ```bash
-./scripts/bootstrap-state.sh                    # S3 + DynamoDB state backend
-cd terraform && cp terraform.tfvars.example terraform.tfvars
+make help                                       # every entry point
+
+make state                                      # S3 + DynamoDB state backend
+cp terraform/envs/production.tfvars.example terraform/envs/production.tfvars
 #   set operator_cidr to "$(curl -s ifconfig.me)/32" and your email
-terraform init -backend-config=backend.hcl && terraform apply
-cd .. && ./scripts/init-databases.sh            # one-time
-./scripts/seed-images.sh                        # first images + deploy
-terraform -chdir=terraform output service_urls
+make init
+make budgets                                    # cost alarms FIRST
+make apply
+make databases                                  # one-time
+make seed                                       # first images + deploy
+make outputs                                    # the live URLs
+```
+
+A second environment is a tfvars file and a state key, not a refactor
+([terraform/envs/](terraform/envs/README.md)):
+
+```bash
+make state ENV=dev && make init ENV=dev && make apply ENV=dev
 ```
 
 Run one locally with the same images the pipeline ships:
 
 ```bash
-./scripts/local-up.sh finsight     # http://localhost:8080
+make up SERVICE=finsight           # http://localhost:8080
+```
+
+Everything that runs without an AWS account:
+
+```bash
+make check                         # lint + terraform gates
+make policy                        # conftest + checkov
 ```
 
 Tear it down:
 
 ```bash
-./scripts/teardown.sh
+make destroy                       # or: make destroy ENV=dev
 ```
 
 ---
@@ -201,15 +279,18 @@ the first module applied. Full accounting:
 
 | | |
 |---|---|
-| **HTTP only, no TLS** | ACM needs a domain. One certificate, one validation record, one `:443` listener — the prerequisite is what is missing, not the work |
-| **Port-based routing** (`:80`/`:8080`) | Both frontends are SPAs served from the root of their origin, and an ALB can redirect but cannot rewrite a path prefix. Host-based routing needs a domain |
-| **Single environment** | No dev → staging → prod promotion. `var.environment` exists so a second is a tfvars file, not a refactor |
+| **HTTP by default, TLS unexercised** | Built, but gated: set `domain_name` + `route53_zone_id` and the stack switches to ACM, `:443`, host-based routing and a `:80` redirect ([ADR 0011](docs/adr/0011-optional-tls-and-host-based-routing.md)). Default stays plain HTTP because the prerequisite is a domain. The TLS path is validated and policy-checked but has not been smoke-tested against a real certificate |
+| **Port-based routing by default** (`:80`/`:8080`) | Both frontends are SPAs served from the root of their origin, and an ALB can redirect but cannot rewrite a path prefix. Host-based routing exists and needs a domain — same gate as TLS |
 | **`desired_count = 1`** | No redundancy. A Spot reclaim is a brief outage. One variable, and it doubles the compute line |
-| **Not load tested** | Correctly configured, not battle-tested. No load test has been run and no throughput claim is made |
-| **Public subnets, public RDS endpoint** | Cost decision, SG-restricted. Private subnets + NAT is the production-correct pattern at ~$32/month |
-| **No migrations** | The services use `create_all` on startup. Alembic is the right answer the first time a column changes shape |
+| **Load test written, not run against a deployment** | `load/smoke.js` and `scripts/load-test.sh` exist with real thresholds; `docs/load-test-report.md` is generated from actual runs and is **empty until one happens**. No throughput claim is made until there is a row in it |
+| **Public subnets, public RDS endpoint** | Cost decision, SG-restricted, and now enforced — a policy rule fails the build if 5432 is ever opened to `0.0.0.0/0`. Private subnets + NAT is the production-correct pattern at ~$32/month ([ADR 0008](docs/adr/0008-no-nat-gateway.md)) |
+| **No migrations in FinSight** | It uses `create_all` on startup. StrategySphere has since adopted Alembic, including a migration round-trip in its own CI. Alembic in both is the right answer the first time a column changes shape |
+| **Signature verification is pipeline-side** | Images are signed and verified before deploy, but nothing stops someone with ECR write access and `ecs:UpdateService` deploying an unsigned image out of band. That needs an admission controller, which ECS does not have ([ADR 0014](docs/adr/0014-keyless-signing-and-sbom.md)) |
+| **Policy rules read HCL, not a plan** | So a value arriving through a variable at apply time is invisible to them. Plan-based policy would catch it and needs credentials ([ADR 0013](docs/adr/0013-policy-as-code-with-project-specific-rules.md)) |
 | **Lint gate off for one service** | StrategySphere had no ruff config and its CI never linted. `patches/strategysphere-lint-parity.patch` fixes it; until applied, the manifest records the gate as off rather than failing every deploy on a standard that repo never adopted |
-| **Image size numbers not filled in** | [`docs/image-size-report.md`](docs/image-size-report.md) ships empty on purpose. Run `scripts/measure-image-size.sh` — a placeholder metric is worse than no metric |
+| **Image size reduction is modest, and that is the honest number** | Measured, not estimated: api **342 → 309 MB** on disk (9.6%), **71 → 63 MB** compressed (11.3%); web **93 → 76 MB** (18.3%). No 85% headline — these images install prebuilt wheels, so there is no compiler toolchain to discard. The stronger claim from this work is build time. [Full report](docs/image-size-report.md) |
+| **Nine expensive options are built but unexercised** | NAT gateway, VPC endpoints, WAF, multi-AZ RDS and the rest are gated behind variables that default to off ([ADR 0015](docs/adr/0015-expensive-options-as-gated-switches.md)). They validate and pass the policy rules; none has been applied. Same status as TLS, and stated the same way |
+| **No EKS, no multi-region** | Costed rather than built — [eks-migration.md](docs/eks-migration.md) puts EKS at ~$165/month against ~$48 for this stack, and explains that Kubernetes has no equivalent of the ECS circuit breaker without adding Argo Rollouts |
 
 ---
 

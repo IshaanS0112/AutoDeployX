@@ -55,6 +55,14 @@ locals {
   ]
 
   alert_email = var.alert_email != "" ? var.alert_email : var.budget_notification_email
+
+  # Both are needed: a domain with no zone to validate in cannot get a
+  # certificate, and a zone with no domain has nothing to publish.
+  tls_enabled = var.domain_name != "" && var.route53_zone_id != ""
+
+  # With TLS the ALB needs exactly two public ports — :443 for traffic and :80
+  # for the redirect. Without it, one port per service.
+  alb_public_ports = local.tls_enabled ? [80, 443] : [for s in local.services : s.alb_listener_port]
 }
 
 # ---------------------------------------------------------------------------
@@ -66,16 +74,28 @@ module "budgets" {
   name_prefix        = local.name_prefix
   thresholds_usd     = var.budget_thresholds_usd
   notification_email = var.budget_notification_email
+
+  enable_cost_anomaly_detection = var.enable_cost_anomaly_detection
 }
 
 module "networking" {
   source = "./modules/networking"
 
   name_prefix        = local.name_prefix
-  alb_listener_ports = [for s in local.services : s.alb_listener_port]
+  availability_zones = var.availability_zones
+  alb_listener_ports = local.alb_public_ports
   task_ingress_port  = 80
   operator_cidr      = var.operator_cidr
-  tags               = local.common_tags
+
+  # All off by default. Each one moves the monthly bill; see
+  # docs/cost-breakdown.md and `make cost`.
+  enable_private_subnets = var.enable_private_subnets
+  enable_nat_gateway     = var.enable_nat_gateway
+  single_nat_gateway     = var.single_nat_gateway
+  enable_vpc_endpoints   = var.enable_vpc_endpoints
+  enable_flow_logs       = var.enable_flow_logs
+
+  tags = local.common_tags
 }
 
 module "ecr" {
@@ -88,8 +108,10 @@ module "ecr" {
 module "rds" {
   source = "./modules/rds"
 
-  name_prefix       = local.name_prefix
-  subnet_ids        = module.networking.public_subnet_ids
+  name_prefix = local.name_prefix
+  # Private subnets when they exist, public otherwise. The networking module
+  # decides; nothing here has to know which topology is in force.
+  subnet_ids        = module.networking.workload_subnet_ids
   security_group_id = module.networking.rds_security_group_id
 
   service_databases = {
@@ -103,6 +125,12 @@ module "rds" {
   allocated_storage     = var.rds_allocated_storage
   backup_retention_days = var.rds_backup_retention_days
   deletion_protection   = var.rds_deletion_protection
+
+  # A database in a private subnet has no public endpoint to expose.
+  publicly_accessible          = !module.networking.private_networking_enabled
+  multi_az                     = var.rds_multi_az
+  performance_insights_enabled = var.rds_performance_insights
+  monitoring_interval          = var.rds_enhanced_monitoring_interval
 
   tags = local.common_tags
 }
@@ -130,8 +158,11 @@ resource "aws_secretsmanager_secret_version" "anthropic" {
 module "alb" {
   source = "./modules/alb"
 
-  name_prefix       = local.name_prefix
-  vpc_id            = module.networking.vpc_id
+  name_prefix = local.name_prefix
+  vpc_id      = module.networking.vpc_id
+  # The ALB is ALWAYS in the public subnets, whatever the workload does. An
+  # internet-facing load balancer with no route to the internet gateway is a
+  # load balancer that never answers.
   subnet_ids        = module.networking.public_subnet_ids
   security_group_id = module.networking.alb_security_group_id
 
@@ -141,6 +172,12 @@ module "alb" {
       health_path   = svc.health_path
     }
   }
+
+  domain_name     = var.domain_name
+  route53_zone_id = var.route53_zone_id
+
+  enable_waf         = var.enable_waf
+  enable_access_logs = var.enable_alb_access_logs
 
   tags = local.common_tags
 }
@@ -195,8 +232,12 @@ module "service" {
   service_key = each.key
   aws_region  = var.aws_region
 
-  cluster_arn       = aws_ecs_cluster.this.arn
-  subnet_ids        = module.networking.public_subnet_ids
+  cluster_arn = aws_ecs_cluster.this.arn
+  subnet_ids  = module.networking.workload_subnet_ids
+  # A task in a public subnet needs a public IP to reach ECR at all. A task in
+  # a private subnet must NOT have one — it reaches ECR through the NAT gateway
+  # or the VPC endpoints instead.
+  assign_public_ip  = module.networking.assign_public_ip
   security_group_id = module.networking.tasks_security_group_id
   target_group_arn  = module.alb.target_group_arns[each.key]
 
@@ -240,6 +281,9 @@ module "observability" {
       service_name            = module.service[key].service_name
     }
   }
+
+  availability_slo  = var.availability_slo
+  enable_slo_alarms = var.enable_slo_alarms
 
   tags = local.common_tags
 }

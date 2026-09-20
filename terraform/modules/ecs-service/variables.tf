@@ -57,3 +57,9 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "assign_public_ip" {
+  description = "True in a public subnet (the default topology), false once private subnets give the task another route to ECR."
+  type        = bool
+  default     = true
+}

@@ -62,7 +62,9 @@ resource "aws_db_instance" "this" {
   # subnets here.
   publicly_accessible = var.publicly_accessible
 
-  multi_az                = false # ~2x cost, and this is a portfolio deployment
+  # ~2x the RDS line, for failover this project makes no SLA about. See
+  # var.multi_az for the number.
+  multi_az                = var.multi_az
   backup_retention_period = var.backup_retention_days
   backup_window           = "18:30-19:00" # 00:00-00:30 IST — off-peak for the operator
   maintenance_window      = "Mon:19:30-Mon:20:30"
@@ -76,10 +78,13 @@ resource "aws_db_instance" "this" {
   # the exact opposite of both.
   skip_final_snapshot = true
 
-  # Performance Insights is NOT free on db.t3.micro beyond 7 days retention,
-  # and enhanced monitoring bills per-instance-per-minute. Both off.
-  performance_insights_enabled = false
-  monitoring_interval          = 0
+  # Performance Insights is NOT free on db.t3.micro beyond the 7-day retention
+  # tier, and enhanced monitoring bills per-instance-per-minute. Both off by
+  # default; both are one variable away.
+  performance_insights_enabled          = var.performance_insights_enabled
+  performance_insights_retention_period = var.performance_insights_enabled ? 7 : null
+  monitoring_interval                   = var.monitoring_interval
+  monitoring_role_arn                   = var.monitoring_interval > 0 ? aws_iam_role.enhanced_monitoring[0].arn : null
 
   # Postgres logs to CloudWatch so a connection failure is diagnosable without
   # SSH-ing anywhere. Retention is set on the log group by the observability
@@ -183,4 +188,38 @@ resource "aws_secretsmanager_secret_version" "app_password" {
 
   secret_id     = aws_secretsmanager_secret.app_password[each.key].id
   secret_string = random_password.app[each.key].result
+}
+
+
+# ---------------------------------------------------------------------------
+# Enhanced monitoring needs a role RDS can assume to publish OS-level metrics.
+# Created only when the interval is non-zero — an unused role is clutter that
+# looks like a permission somebody forgot to remove.
+# ---------------------------------------------------------------------------
+
+data "aws_iam_policy_document" "enhanced_monitoring_assume" {
+  count = var.monitoring_interval > 0 ? 1 : 0
+
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["monitoring.rds.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "enhanced_monitoring" {
+  count = var.monitoring_interval > 0 ? 1 : 0
+
+  name               = "${var.name_prefix}-rds-monitoring"
+  assume_role_policy = data.aws_iam_policy_document.enhanced_monitoring_assume[0].json
+  tags               = var.tags
+}
+
+resource "aws_iam_role_policy_attachment" "enhanced_monitoring" {
+  count = var.monitoring_interval > 0 ? 1 : 0
+
+  role       = aws_iam_role.enhanced_monitoring[0].name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"
 }

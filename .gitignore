@@ -10,7 +10,11 @@ crash.*.log
 # by scripts/bootstrap-state.sh and names your state bucket.
 *.tfvars
 *.tfvars.json
+# ...but the committed templates are the documentation for what a real one
+# needs, so they have to survive the rule above.
+!terraform/envs/*.tfvars.example
 backend.hcl
+backend.*.hcl
 .terraform.lock.hcl.bak
 override.tf
 override.tf.json

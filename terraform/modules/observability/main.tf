@@ -18,6 +18,13 @@
 
 resource "aws_sns_topic" "alerts" {
   name = "${var.name_prefix}-alerts"
+
+  # The AWS-managed key, not a customer-managed one. A CMK is $1/month plus
+  # request charges; alias/aws/sns has no monthly charge and still means the
+  # alarm payloads — which name services, thresholds and the account — are
+  # encrypted at rest rather than sitting in plaintext in the topic.
+  kms_master_key_id = "alias/aws/sns"
+
   tags = var.tags
 }
 
@@ -326,5 +333,114 @@ resource "aws_cloudwatch_dashboard" "this" {
         }
       ],
     )
+  })
+}
+
+# ---------------------------------------------------------------------------
+# SLO error-budget burn rate.
+#
+# The alarms above fire on fixed thresholds: "more than 5 errors in a minute".
+# That is the right shape for a symptom, and the wrong shape for a commitment.
+# Five errors a minute is catastrophic on a service doing ten requests a minute
+# and invisible on one doing ten thousand.
+#
+# A burn-rate alarm asks a different question: at the rate errors are arriving
+# RIGHT NOW, how fast is the month's error budget being consumed? With a 99%
+# SLO the budget is 1% of requests. Burning it at 14.4x means the whole month's
+# allowance is gone in roughly two days — that is worth waking up for, whatever
+# the absolute count is. Burning at 6x is worth a ticket.
+#
+# Two windows, deliberately:
+#   fast (1h)  — catches an outage in progress. High multiple, short window.
+#   slow (6h)  — catches a slow bleed that never trips the fast alarm but will
+#                still exhaust the budget. Low multiple, long window.
+#
+# Cost: zero. This is metric math over RequestCount and HTTPCode_Target_5XX_Count,
+# both of which the ALB already publishes for free. No custom metric is created,
+# which is the same constraint every other alarm in this module respects.
+# ---------------------------------------------------------------------------
+
+locals {
+  # 99% SLO -> 0.01 error budget. The burn rate is the observed error ratio
+  # divided by this, so "1.0" means exactly on budget.
+  error_budget = 1 - var.availability_slo
+
+  burn_windows = {
+    fast = { period = 3600, rate = var.slo_burn_rate_fast, evaluation_periods = 1 }
+    slow = { period = 21600, rate = var.slo_burn_rate_slow, evaluation_periods = 1 }
+  }
+
+  burn_alarms = var.enable_slo_alarms ? {
+    for pair in setproduct(keys(var.services), keys(local.burn_windows)) :
+    "${pair[0]}-${pair[1]}" => {
+      service = pair[0]
+      window  = pair[1]
+    }
+  } : {}
+}
+
+resource "aws_cloudwatch_metric_alarm" "slo_burn" {
+  for_each = local.burn_alarms
+
+  alarm_name = "${var.name_prefix}-${each.value.service}-slo-burn-${each.value.window}"
+  alarm_description = join(" ", [
+    "${each.value.service} is consuming its error budget at more than",
+    "${local.burn_windows[each.value.window].rate}x over",
+    "${local.burn_windows[each.value.window].period / 3600}h.",
+    "SLO is ${var.availability_slo * 100}% availability, so the budget is",
+    "${local.error_budget * 100}% of requests.",
+  ])
+
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = local.burn_windows[each.value.window].rate
+  evaluation_periods  = local.burn_windows[each.value.window].evaluation_periods
+
+  # No traffic means no budget burned. Without this the alarm would sit in
+  # INSUFFICIENT_DATA on an idle demo stack, which is the state people learn to
+  # ignore.
+  treat_missing_data = "notBreaching"
+
+  metric_query {
+    id          = "burn"
+    label       = "${each.value.service} error-budget burn rate"
+    expression  = "IF(requests > 0, (errors / requests) / ${local.error_budget}, 0)"
+    return_data = true
+  }
+
+  metric_query {
+    id = "requests"
+    metric {
+      namespace   = "AWS/ApplicationELB"
+      metric_name = "RequestCount"
+      stat        = "Sum"
+      period      = local.burn_windows[each.value.window].period
+      dimensions = {
+        LoadBalancer = var.alb_arn_suffix
+        TargetGroup  = var.services[each.value.service].target_group_arn_suffix
+      }
+    }
+  }
+
+  metric_query {
+    id = "errors"
+    metric {
+      namespace = "AWS/ApplicationELB"
+      # Target 5xx, not ELB 5xx: this measures the application's own failures.
+      # ELB-generated 5xx (no healthy target) has its own alarm above, because
+      # it is a different fault with a different response.
+      metric_name = "HTTPCode_Target_5XX_Count"
+      stat        = "Sum"
+      period      = local.burn_windows[each.value.window].period
+      dimensions = {
+        LoadBalancer = var.alb_arn_suffix
+        TargetGroup  = var.services[each.value.service].target_group_arn_suffix
+      }
+    }
+  }
+
+  alarm_actions = [aws_sns_topic.alerts.arn]
+  tags = merge(var.tags, {
+    Service = each.value.service
+    Window  = each.value.window
   })
 }

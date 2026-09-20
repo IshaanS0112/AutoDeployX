@@ -42,7 +42,15 @@ ENV GIT_SHA=${GIT_SHA}
 RUN rm -f /etc/nginx/conf.d/default.conf
 
 COPY --from=build /app/dist /usr/share/nginx/html
-COPY docker/nginx.ecs.conf /etc/nginx/conf.d/default.conf
+# Staged into the build context by whatever is driving the build — the CI
+# workflow, seed-images.sh, local-up.sh or measure-image-size.sh — exactly the
+# way .dockerignore is (trap 14).
+#
+# It CANNOT be `COPY docker/nginx.ecs.conf`: the build context is the SERVICE
+# repo root, and the service repos have no docker/ directory. That path
+# resolves in this repo and nowhere the build actually runs, which is why it
+# only failed the first time someone built the image instead of reading it.
+COPY nginx.ecs.conf /etc/nginx/conf.d/default.conf
 
 # nginx:alpine ships a non-root `nginx` user but the stock image still starts
 # as root to bind :80 and drop privileges per-worker. Rebinding to :8080 to run
@@ -57,7 +65,10 @@ RUN printf '%s\n' "${GIT_SHA}" > /usr/share/nginx/html/version.txt
 
 EXPOSE 80
 
+# Exec form, not shell form: hadolint's DL3025 fails the CI lint gate on the
+# shell form, and `wget --spider` already exits non-zero on a bad response, so
+# the `|| exit 1` the shell form needed was redundant anyway.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -qO- http://127.0.0.1/nginx-health >/dev/null || exit 1
+    CMD ["wget", "--quiet", "--spider", "--tries=1", "http://127.0.0.1/nginx-health"]
 
 CMD ["nginx", "-g", "daemon off;"]

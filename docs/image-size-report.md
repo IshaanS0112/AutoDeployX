@@ -1,6 +1,32 @@
 # Image size report
 
-**This file is intentionally empty of numbers.**
+**These numbers are measured, on this machine, from these images.** They were
+produced by `scripts/measure-image-size.sh`, which builds each service repo's
+own `backend/Dockerfile` and this project's `docker/Dockerfile.api` from the
+same source tree.
+
+## Read the two numbers carefully
+
+Every row below reports the size twice, because "image size" means two things:
+
+- **on disk** — what the layer cache occupies, what `docker images` prints
+- **compressed** — what `docker pull` transfers and what ECR bills for
+
+They differ by roughly 4–5× on these images, and **which one
+`docker image inspect --format '{{.Size}}'` returns depends on the storage
+driver.** With the classic image store it is uncompressed; with the containerd
+snapshotter — default from Docker 25, unconditional by 29 — it is compressed.
+
+That bit an earlier version of this script. The same image reported 342 MB from
+`docker images` and 71 MB from `inspect`, with no error from either. A number
+that looks measured, is measured, and measures something other than its label
+is exactly the failure this document was written to avoid — so the script now
+reports both and says which store produced them.
+
+Quote the compressed figure for pull time and registry cost, the uncompressed
+one for disk. Say which you mean.
+
+---
 
 The optimisation in `docker/Dockerfile.api` — multi-stage build, `pip install
 --user` into a throwaway builder stage, no `curl` in the runtime image,
@@ -38,6 +64,15 @@ What multi-stage actually removes here is `pip`, `setuptools`, `wheel` and
 their metadata, plus the `curl` package and its TLS dependency chain. Real, and
 smaller than a headline number.
 
+**The measurement confirms it.** The API image drops 9.6% on disk and 11.3%
+compressed — not 85%. The frontend does better (18.3% / 16.0%) because the
+Node build stage genuinely is enormous and genuinely is discarded.
+
+The stronger claim from this work is **build time**, not size: dependencies are
+copied and installed before application source, so a source-only commit reuses
+the cached dependency layer, and the GitHub Actions cache is scoped per service
+per container with `mode=max` so intermediate stages are cached too.
+
 The more defensible claim from this work is about **build time**, not size:
 ordering the dependency layer before the source, plus the BuildKit GitHub
 Actions cache, means a source-only commit reuses the dependency layer. Measure
@@ -51,3 +86,17 @@ number you cannot reproduce on the spot.
 ---
 
 <!-- measure-image-size.sh appends below this line -->
+## finsight — measured 2026-09-20
+
+Docker image store: `containerd snapshotter`. Both numbers below are real and they
+measure different things — see the note at the top of this file.
+
+| image | | baseline | optimised | reduction |
+|---|---|---|---|---|
+| api | on disk | 342 MB | 309 MB | 9.6% |
+| api | compressed | 71 MB | 63 MB | 11.3% |
+| web | on disk | 93 MB | 76 MB | 18.3% |
+| web | compressed | 25 MB | 21 MB | 16.0% |
+
+Layer count (api): 20 -> 23
+

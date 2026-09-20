@@ -186,9 +186,14 @@ resource "aws_ecs_service" "this" {
   network_configuration {
     subnets         = var.subnet_ids
     security_groups = [var.security_group_id]
-    # Required without a NAT gateway: the task needs a route to ECR and
-    # Secrets Manager, and in a public subnet that means a public IP.
-    assign_public_ip = true
+    # Required in a PUBLIC subnet: the task needs a route to ECR and Secrets
+    # Manager, and without a NAT gateway that means its own public IP.
+    #
+    # In a private subnet it must be false — there is no route to the internet
+    # gateway, so a public IP would be an address nothing can reach and the
+    # task would fail its first image pull with a timeout rather than an error
+    # that says why.
+    assign_public_ip = var.assign_public_ip
   }
 
   load_balancer {

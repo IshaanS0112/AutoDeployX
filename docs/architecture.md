@@ -270,15 +270,50 @@ stack manages two resources, changes roughly never, and both carry
 
 Stated here rather than discovered by an interviewer.
 
+Several of the claims *above* this table are enforced rather than asserted —
+see [`policy/`](../policy/README.md). The ones below are the gaps that remain.
+
 | Limitation | Honest position |
 |---|---|
-| **HTTP only, no TLS** | An ACM certificate needs a domain. The change is one certificate, one validation record, one `:443` listener and a redirect — the prerequisite, not the work, is what is missing. |
-| **Port-based routing** (`:80` / `:8080`) rather than hostnames | Both frontends are SPAs served from the root of their origin, and an ALB can redirect but cannot rewrite a path prefix. Host-based routing is correct and needs a domain. |
-| **Single environment** | No dev → staging → prod promotion. `var.environment` exists so a second is a tfvars file, not a refactor. |
+| **HTTP by default; the TLS path is unexercised** | Built and gated on `domain_name` + `route53_zone_id` ([ADR 0011](adr/0011-optional-tls-and-host-based-routing.md)). It validates and passes the policy rules, but it has not been applied against a real certificate — so the honest claim is "written", not "proven". |
+| **Port-based routing** (`:80` / `:8080`) is still the default | Host-based routing exists and turns on with the same two variables as TLS. The default stays port-based because the prerequisite is a domain and not every reader has one. |
+| **Two environments, only one exercised** | `dev` and `production` are separate tfvars files and separate state keys ([terraform/envs/](../terraform/envs/README.md)). `dev` has never been applied. The claim is that the *shape* is there, not that a promotion flow has been rehearsed. |
 | **`desired_count = 1`** | No redundancy. A Spot reclaim or a failed task is a brief outage. It is one variable, and it doubles the compute line. |
-| **Not load tested** | It is correctly configured, not battle-tested. No load test has been run against it and no claim is made about throughput. |
+| **Load test written, never run against a deployment** | `load/smoke.js` has real thresholds — p95 under 2s, error rate under 1% — and `docs/load-test-report.md` is generated from actual runs. It is empty. Until there is a row in it, "not load tested" is still the correct answer. |
 | **Public subnets** | Cost decision, above. Private subnets + NAT is the production-correct pattern at ~$32/month. |
 | **Public RDS endpoint** | SG-restricted to the task SG and one operator `/32`. Exists so the one-time database bootstrap does not need a bastion — another ~$8/month. |
 | **ECS, not Kubernetes** | Deliberate. EKS control plane is ~$73/month and demonstrates Kubernetes rather than deployment engineering. |
-| **`create_all` on startup, no migrations** | Inherited from the services. Alembic is the right answer the first time a column changes shape — noted in their own architecture docs too. |
+| **`create_all` on startup in FinSight** | Inherited from the service. StrategySphere has since adopted Alembic, with a migration round-trip in its own CI — so the gap is now one service, not two. |
+| **Signature verification is pipeline-side only** | Images are signed and the deploy job verifies both the signature and the certificate identity, but nothing stops someone with ECR write access and `ecs:UpdateService` deploying an unsigned image out of band. That needs an admission controller and ECS does not have one ([ADR 0014](adr/0014-keyless-signing-and-sbom.md)). |
+| **Policy rules parse HCL, not a plan** | A value that arrives through a variable at apply time is invisible to them: `image_tag_mutability = var.mutability` passes a rule that the literal `"MUTABLE"` fails. Plan-based policy catches that and needs credentials ([ADR 0013](adr/0013-policy-as-code-with-project-specific-rules.md)). |
+| **41 checkov findings suppressed** | That number is large enough to deserve suspicion. Each carries its argument inline in `scripts/policy-check.sh` rather than sitting in a bare list, so any single one can be disagreed with. Three findings were fixed rather than suppressed: the VPC default security group, SNS encryption at rest, and AZ pinning. |
+| **No secrets rotation** | Secrets Manager supports automatic rotation and this does not use it. It needs a rotation Lambda plus proof the running service picks up the new value without a restart, which is a real piece of work rather than a flag. |
 | **Lint gate off for StrategySphere** | That repo had no ruff config and its CI never linted, so its tree does not satisfy one. `patches/strategysphere-lint-parity.patch` fixes it; the manifest records the gate as off until then rather than failing every deploy on a standard the repo never adopted. |
+
+
+---
+
+## Decision records
+
+The reasoning above is summarised. [`docs/adr/`](adr/README.md) has one record
+per decision, each with the alternative that was rejected and the cost of
+having rejected it — a decision with no cost is a preference, not a decision.
+
+## Verification
+
+"Done" means a command exits zero.
+
+| Gate | Command | Covers |
+|---|---|---|
+| G1 | `hadolint --failure-threshold warning docker/*` + `make up` | Images build, compose stack answers |
+| G2 | `make lint` | actionlint, shellcheck, hadolint, manifest schema |
+| G3 | `make tf-lint` | `fmt -check`, `validate` (root and bootstrap), `tflint --recursive` |
+| G4 | `bash -n scripts/*.sh` | Script syntax |
+| G5 | `git apply --check` against a fresh clone, then that repo's suite | `patches/` still apply and leave the target green |
+| G6 | `scripts/smoke-test.sh` against the live URL | The deployed commit is the one just deployed |
+| G7 | The deliberate-break drill in [runbook.md](runbook.md) | Rollback actually rolls back |
+| Policy | `make policy` | conftest + checkov, both with `--self-test` first |
+
+G1–G4 and the policy gate run with no AWS account. G5 needs network access to
+the target repositories. **G6 and G7 need a live deployment, and until G7 has
+been run the headline claim of this project is unproven.**

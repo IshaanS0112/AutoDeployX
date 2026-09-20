@@ -44,25 +44,43 @@ jobs:
           failure-threshold: warning
 
       - name: services.json is valid and complete
+        # The validator lives in scripts/ rather than inline here, so it can be
+        # run locally and, more importantly, tested. See --self-test below.
+        run: ./scripts/validate-manifest.sh
+
+      - name: ...and the validator actually rejects bad input
+        # Trap 25. A validator nobody has run against a deliberately broken
+        # manifest passes CI forever and catches nothing. This feeds it twelve
+        # broken variants and asserts it rejects every one.
+        run: ./scripts/validate-manifest.sh --self-test
+
+  policy:
+    name: Policy as code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Install conftest
         run: |
           set -euo pipefail
-          jq -e '.services | length > 0' services/services.json > /dev/null
-          # Every service must declare the fields Terraform and the workflows
-          # index into. A missing key here fails at deploy time otherwise, in
-          # the middle of a rollout.
-          # $n is bound BEFORE the pipe: inside the pipe the context is the
-          # filtered array, where `.services` no longer exists.
-          jq -e '(.services|length) as $n
-                 | [.services[] | select(
-                     (.key|type=="string") and (.repo|type=="string") and
-                     (.alb_listener_port|type=="number") and (.health_path|type=="string") and
-                     (.db_name|type=="string") and (.db_user|type=="string") and
-                     (.checks.lint|type=="boolean") and (.checks.test|type=="boolean")
-                   )] | length == $n' services/services.json > /dev/null
-          # Two services cannot share an ALB listener port.
-          dupes=$(jq -r '[.services[].alb_listener_port] | group_by(.) | map(select(length>1)) | length' services/services.json)
-          if [ "$dupes" != "0" ]; then
-            echo "::error::Duplicate alb_listener_port in services/services.json"
-            exit 1
-          fi
-          echo "services.json OK"
+          version=0.56.0
+          curl -sSfL "https://github.com/open-policy-agent/conftest/releases/download/v${version}/conftest_${version}_Linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin conftest
+          conftest --version
+
+      - name: Install checkov
+        run: pipx install checkov
+
+      - name: Policy rules reject what they are supposed to reject
+        # Same discipline as the manifest validator: a policy that has never
+        # failed is a policy nobody has verified. Each rule has a fixture it
+        # must reject, and this runs them before the real check.
+        run: ./scripts/policy-check.sh --self-test
+
+      - name: checkov + AutoDeployX's own rules
+        run: ./scripts/policy-check.sh

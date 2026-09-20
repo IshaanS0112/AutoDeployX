@@ -24,3 +24,41 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+# --- SLO -------------------------------------------------------------------
+
+variable "availability_slo" {
+  description = <<-EOT
+    Target availability as a fraction, e.g. 0.99 for "99% of requests succeed".
+
+    99% is deliberately modest. It is one task on Fargate Spot behind one ALB
+    with no multi-AZ database; claiming 99.9% would be a number this
+    architecture cannot support, and an SLO you cannot meet is worse than none
+    because it trains you to ignore the alert.
+  EOT
+  type        = number
+  default     = 0.99
+
+  validation {
+    condition     = var.availability_slo > 0.5 && var.availability_slo < 1
+    error_message = "availability_slo must be a fraction between 0.5 and 1, e.g. 0.99."
+  }
+}
+
+variable "slo_burn_rate_fast" {
+  description = "Fast-burn multiple of the error budget. 14.4x over 1 hour consumes 2% of a 30-day budget — the standard page-now threshold."
+  type        = number
+  default     = 14.4
+}
+
+variable "slo_burn_rate_slow" {
+  description = "Slow-burn multiple. 6x over 6 hours consumes 5% of the budget — worth a ticket, not a page."
+  type        = number
+  default     = 6
+}
+
+variable "enable_slo_alarms" {
+  description = "Burn-rate alarms are computed with metric math over ALB metrics that AWS already publishes, so they cost nothing. On by default."
+  type        = bool
+  default     = true
+}

@@ -61,3 +61,50 @@ resource "aws_budgets_budget" "free_tier_breach" {
     subscriber_email_addresses = [var.notification_email]
   }
 }
+
+# ---------------------------------------------------------------------------
+# Cost Anomaly Detection.
+#
+# The budgets above are thresholds. This is a baseline. AWS models the normal
+# daily spend of the account and reports departures from it, which catches the
+# failure the thresholds miss: something expensive created early in the month,
+# while the running total is still well under $5.
+#
+# The service itself is not billed.
+# ---------------------------------------------------------------------------
+
+resource "aws_ce_anomaly_monitor" "this" {
+  count = var.enable_cost_anomaly_detection ? 1 : 0
+
+  name = "${var.name_prefix}-anomaly-monitor"
+  # DIMENSIONAL on SERVICE rather than a custom monitor over a tag: tags only
+  # cover resources this project created, and the bill that hurts is usually
+  # something created outside it.
+  monitor_type      = "DIMENSIONAL"
+  monitor_dimension = "SERVICE"
+}
+
+resource "aws_ce_anomaly_subscription" "this" {
+  count = var.enable_cost_anomaly_detection ? 1 : 0
+
+  name      = "${var.name_prefix}-anomaly-alerts"
+  frequency = "DAILY"
+
+  monitor_arn_list = [aws_ce_anomaly_monitor.this[0].arn]
+
+  subscriber {
+    type    = "EMAIL"
+    address = var.notification_email
+  }
+
+  # Without a threshold every rounding blip is an anomaly and the mail goes to
+  # a filter. The expression form is required — the deprecated
+  # `threshold` attribute is ignored by newer provider versions.
+  threshold_expression {
+    dimension {
+      key           = "ANOMALY_TOTAL_IMPACT_ABSOLUTE"
+      match_options = ["GREATER_THAN_OR_EQUAL"]
+      values        = [tostring(var.anomaly_threshold_usd)]
+    }
+  }
+}

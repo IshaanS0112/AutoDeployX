@@ -16,16 +16,32 @@ TF_DIR="terraform"
 AUTO=false
 [ "${1:-}" = "--yes" ] && AUTO=true
 
+# Which environment. Defaults to production so the unqualified command still
+# means what it always meant.
+ENVIRONMENT="${ENVIRONMENT:-production}"
+VAR_FILE="envs/${ENVIRONMENT}.tfvars"
+VAR_ARGS=()
+if [ -f "${TF_DIR}/${VAR_FILE}" ]; then
+  VAR_ARGS=(-var-file="$VAR_FILE")
+elif [ -f "${TF_DIR}/terraform.tfvars" ]; then
+  # The single-environment layout, still supported.
+  VAR_ARGS=()
+else
+  echo "ERROR: no ${TF_DIR}/${VAR_FILE} and no ${TF_DIR}/terraform.tfvars." >&2
+  echo "       Copy ${VAR_FILE}.example, or set ENVIRONMENT to one that exists." >&2
+  exit 1
+fi
+
 command -v terraform >/dev/null || { echo "terraform not on PATH" >&2; exit 1; }
 
-echo "About to DESTROY the AutoDeployX production stack."
+echo "About to DESTROY the AutoDeployX ${ENVIRONMENT} stack."
 echo
 
-terraform -chdir="$TF_DIR" plan -destroy -no-color -input=false \
+terraform -chdir="$TF_DIR" plan -destroy -no-color -input=false "${VAR_ARGS[@]}" \
   | grep -E '^  # ' | sed 's/^  # /  - /' || true
 
 echo
-cat <<'EOF'
+cat <<EOF
 This removes: ECS services and tasks, the ALB and its listeners, the RDS
 instance (skip_final_snapshot = true, so THE DATA IS GONE), Secrets Manager
 entries, ECR repositories AND THE IMAGES IN THEM (force_delete = true), the
@@ -36,13 +52,16 @@ protected with prevent_destroy, because losing them is worse than any bill.
 
 Budget alarms are destroyed too. If you are tearing down because of cost,
 re-apply them alone afterwards:
-    terraform apply -target=module.budgets
+    make budgets ENV=${ENVIRONMENT}
 EOF
 echo
 
 if [ "$AUTO" = false ]; then
-  read -rp "Type 'destroy' to proceed: " answer
-  [ "$answer" = "destroy" ] || { echo "Aborted."; exit 1; }
+  # The environment name, not a generic word. Typing "destroy" while looking at
+  # the wrong terminal is a mistake that has happened to everyone; typing
+  # "destroy production" requires having read which stack this is.
+  read -rp "Type 'destroy ${ENVIRONMENT}' to proceed: " answer
+  [ "$answer" = "destroy ${ENVIRONMENT}" ] || { echo "Aborted."; exit 1; }
 fi
 
 # Deletion protection would block the RDS destroy. It defaults to false in this
@@ -52,7 +71,7 @@ if terraform -chdir="$TF_DIR" output -json 2>/dev/null | jq -e '.rds_endpoint' >
   echo "Note: if destroy fails on the DB instance, set rds_deletion_protection = false and re-apply first."
 fi
 
-terraform -chdir="$TF_DIR" destroy -auto-approve -input=false
+terraform -chdir="$TF_DIR" destroy -auto-approve -input=false "${VAR_ARGS[@]}"
 
 echo
 echo "Destroyed. Verify nothing is still billing:"

@@ -37,7 +37,7 @@
       "repo": "IshaanS0112/StrategySphere-AI",
       "ref": "main",
       "description": "Executive decision intelligence platform",
-      "_checks_note": "lint is false because this repo has no ruff.toml and its own CI never ran ruff, so its tree does not currently satisfy one. Turning this on without fixing that would make every deploy red on day one. Apply patches/strategysphere-lint-parity.patch, then flip this to true.",
+      "_checks_note": "lint is false because this repo has no ruff.toml on origin/main and its own CI does not run ruff, so its tree does not currently satisfy one. Turning this on without fixing that would make every deploy red on day one. The fix is written and verified: apply patches/strategysphere-lint-parity.patch (226 tests pass, ruff clean), push it, then flip this to true. This field records what is TRUE of the repo today, not what is intended.",
       "checks": { "lint": false, "test": true },
       "alb_listener_port": 8080,
       "health_path": "/api/health",

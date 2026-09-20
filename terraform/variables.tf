@@ -94,7 +94,7 @@ variable "use_fargate_spot" {
 }
 
 variable "enable_container_insights" {
-  description = "ECS Container Insights. Off by default — it publishes custom metrics that are NOT free-tier and can add several dollars a month on their own."
+  description = "ECS Container Insights. Off by default — it publishes custom metrics that are NOT free-tier eligible and cost **~$3-8/month** at this scale, which can exceed the compute it observes."
   type        = bool
   default     = false
 }
@@ -144,4 +144,141 @@ variable "anthropic_api_key" {
   type        = string
   default     = ""
   sensitive   = true
+}
+
+# --- TLS (optional) --------------------------------------------------------
+
+variable "domain_name" {
+  description = <<-EOT
+    A domain you control, e.g. "example.com". Optional.
+
+    Empty (the default) keeps the stack on plain HTTP with one listener port
+    per service — :80 for the first service, :8080 for the second. That is the
+    documented tradeoff: an ALB can redirect but cannot rewrite a path prefix,
+    and both frontends are SPAs served from the root of their origin, so
+    path-based routing is not available without rebuilding them.
+
+    Set this together with route53_zone_id and the stack switches to the shape
+    it should have: one ACM certificate, HTTPS on :443, each service at
+    <key>.<domain>, and :80 permanently redirecting. The per-port listeners
+    disappear along with the :8080 oddity.
+  EOT
+  type        = string
+  default     = ""
+}
+
+variable "route53_zone_id" {
+  description = "Route 53 hosted zone id for domain_name. Required when domain_name is set; ACM DNS validation and the service ALIAS records are written into it."
+  type        = string
+  default     = ""
+}
+
+# --- SLO -------------------------------------------------------------------
+
+variable "availability_slo" {
+  description = <<-EOT
+    Target availability, as a fraction. Drives the error-budget burn-rate
+    alarms in the observability module.
+
+    99% by default, and deliberately not higher. This is one task on Fargate
+    Spot behind one ALB with a single-AZ database. 99.9% is 43 minutes of
+    downtime a month; a Spot reclaim alone can spend a chunk of that. Publishing
+    a number the architecture cannot meet is how an SLO becomes an alert people
+    mute.
+  EOT
+  type        = number
+  default     = 0.99
+}
+
+variable "enable_slo_alarms" {
+  description = "Burn-rate alarms. Metric math over ALB metrics AWS already publishes, so they add nothing to the bill."
+  type        = bool
+  default     = true
+}
+
+variable "enable_cost_anomaly_detection" {
+  description = "AWS Cost Anomaly Detection alongside the fixed budgets. Free. Catches spend that changes shape before it crosses a threshold."
+  type        = bool
+  default     = true
+}
+
+variable "availability_zones" {
+  description = "Exactly two AZ names, or empty to pick the first two the account can use. Pin it when reproducibility matters more than portability."
+  type        = list(string)
+  default     = []
+}
+
+# ---------------------------------------------------------------------------
+# THE EXPENSIVE SWITCHES
+#
+# Everything in this block is OFF by default, and the default apply is
+# byte-identical to the stack documented in docs/cost-breakdown.md at
+# ~$0.033/hour.
+#
+# Each one of these was previously a row in the "deliberately not built" table.
+# They are built now, because "I chose not to spend $32/month on a NAT gateway"
+# is a stronger claim when the NAT gateway is one variable away and you can
+# state exactly what turning it on costs.
+#
+# `make cost ENV=<env>` prices whatever combination you have set.
+# ---------------------------------------------------------------------------
+
+variable "enable_private_subnets" {
+  description = "Move ECS tasks and RDS into private subnets. $0 on its own, but useless without NAT or endpoints below. This is the production-correct topology; the default is the cheap one."
+  type        = bool
+  default     = false
+}
+
+variable "enable_nat_gateway" {
+  description = "NAT gateway so private-subnet tasks can reach ECR. **~$32/month each**, plus $0.045/GB. The single most common surprise line on an AWS bill."
+  type        = bool
+  default     = false
+}
+
+variable "single_nat_gateway" {
+  description = "One NAT shared across both AZs instead of one each. Halves the cost, gives up cross-AZ independence."
+  type        = bool
+  default     = true
+}
+
+variable "enable_vpc_endpoints" {
+  description = "Interface endpoints for ECR, Logs, Secrets Manager and ECS Exec instead of a NAT gateway. **~$7.20/month per endpoint per AZ** — about $58/month for five across two AZs. Cheaper than NAT only when egress is large; here it is not."
+  type        = bool
+  default     = false
+}
+
+variable "enable_flow_logs" {
+  description = "VPC flow logs to CloudWatch. **~$0.50/GB ingested.** Cents a month at this traffic, but it scales with traffic rather than time."
+  type        = bool
+  default     = false
+}
+
+variable "enable_waf" {
+  description = "WAFv2 in front of the ALB: AWS managed common + known-bad-inputs rule sets, plus a per-IP rate limit. **~$8/month all in** — more than the ALB and the Fargate tasks combined."
+  type        = bool
+  default     = false
+}
+
+variable "enable_alb_access_logs" {
+  description = "ALB access logs to a dedicated S3 bucket. **~$0.50/month.** nginx's JSON log already covers most of what these show; these add what nginx cannot see, like requests the ALB rejected before they reached a target."
+  type        = bool
+  default     = false
+}
+
+variable "rds_multi_az" {
+  description = "Synchronous standby with automatic failover. **~2x the RDS line — about +$12/month** on db.t3.micro, and the free tier does not cover the standby."
+  type        = bool
+  default     = false
+}
+
+variable "rds_performance_insights" {
+  description = "Per-query wait-state analysis. Free at 7-day retention on most classes; **~$2-5/month** beyond that."
+  type        = bool
+  default     = false
+}
+
+variable "rds_enhanced_monitoring_interval" {
+  description = "OS-level RDS metrics, in seconds (0 = off; 1/5/10/15/30/60). **Billed per instance per minute** — roughly $2-5/month at 60s."
+  type        = number
+  default     = 0
 }

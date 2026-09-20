@@ -250,3 +250,88 @@ terraform -chdir=terraform force-unlock <LOCK_ID>
 
 The ID is in the error message. **Only** do this once you are certain no other
 apply is running — that is the exact scenario the lock exists to prevent.
+
+---
+
+## A drift issue was opened
+
+`drift.yml` runs `terraform plan -detailed-exitcode` weekly. Exit code 2 means
+reality and state have diverged; the workflow opens one issue labelled `drift`,
+comments on it while the drift persists, and closes it when the plan comes back
+clean.
+
+Read the plan in the issue first. It is almost always one of three things:
+
+| What the plan shows | What happened | What to do |
+|---|---|---|
+| A change to something you recognise | Someone changed it in the console | Move the change into Terraform, or revert it in the console. Do not just apply — find out why it was changed by hand. |
+| A change to an attribute you never set | An AWS-side default moved | Usually the right fix is `ignore_changes` with a comment saying why, the same way `engine_version` is handled on RDS. |
+| A resource being **created** | It was deleted outside Terraform | Check what depended on it before applying. A deleted target group means the listener is also broken. |
+
+Exit code **1** is different and the workflow fails loudly for it: the plan did
+not run at all. That is a broken configuration or broken credentials, not
+drift.
+
+Between demos this stack is destroyed, so the workflow checks for an active
+ECS cluster first and exits quietly if there is none. A destroyed stack is not
+drift, and reporting it as drift every Monday is how a useful alert becomes
+noise.
+
+---
+
+## The policy gate failed
+
+```bash
+make policy
+```
+
+Two layers, and which one failed matters.
+
+**`conftest` failed** — a rule in `policy/autodeployx.rego` fired. Each of
+those rules corresponds to a claim in `docs/architecture.md`. The message names
+the resource and says which claim it breaks. Two possibilities:
+
+- The change is wrong. Fix the Terraform.
+- The claim has changed on purpose. Then update the documentation and the ADR
+  *and* delete the rule, in the same commit. A rule that is suppressed without
+  the documentation changing is worse than no rule, because the documentation
+  now lies and nothing says so.
+
+**`checkov` failed** — a generic AWS rule fired on something new. Decide
+whether it is worth fixing or worth suppressing, and if suppressing, add it to
+`CHECKOV_SKIPS` **with the reason written inline**. Every existing suppression
+carries its argument; a bare check ID in that list is a gap in the reasoning,
+not a gap in the tooling.
+
+To check that the rules themselves still work:
+
+```bash
+./scripts/policy-check.sh --self-test
+```
+
+That feeds every rule a fixture it must reject. If a fixture is accepted, the
+rule has been broken — which is the failure mode a policy file has, and the
+reason the self-test exists.
+
+---
+
+## `cosign verify` failed in the deploy job
+
+The image in ECR was not signed by this pipeline. **That is the check working,
+not a bug in it.**
+
+The verification checks the certificate *identity*, not just that a signature
+exists — "it has a valid signature" only means somebody signed it, whereas
+"the certificate says `github.com/<owner>/<repo>`, issued by GitHub's OIDC
+provider" means this pipeline signed it.
+
+Legitimate causes:
+
+| Cause | Fix |
+|---|---|
+| The image was pushed by `seed-images.sh`, which runs locally and does not sign | Expected for the bootstrap image only. The first pipeline deploy replaces it. |
+| The repository was renamed | The certificate identity regex no longer matches. Update it. |
+| The build job's signing step was skipped or failed | Look at the build job. Do not bypass the verify step. |
+
+If it is none of those, somebody pushed an image into your registry. Do not
+deploy it.

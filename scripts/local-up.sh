@@ -17,6 +17,7 @@ dir="${WORKSPACE}/$(basename "$repo")"
 
 # The build context is the service repo, so the ignore file has to live there.
 cp "${PIPELINE_DIR}/docker/dockerignore.service" "${dir}/.dockerignore"
+cp "${PIPELINE_DIR}/docker/nginx.ecs.conf" "${dir}/nginx.ecs.conf"
 
 DB_NAME="$(echo "$svc" | jq -r .db_name)"
 DB_USER="$(echo "$svc" | jq -r .db_user)"

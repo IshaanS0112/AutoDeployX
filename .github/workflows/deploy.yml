@@ -28,7 +28,8 @@ on:
         default: all
 
 permissions:
-  id-token: write   # REQUIRED for OIDC. Nothing works without it.
+  id-token: write   # REQUIRED for OIDC — both for AWS and for cosign keyless
+                    # signing, which exchanges the same token with Fulcio.
   contents: read
 
 concurrency:
@@ -175,6 +176,10 @@ jobs:
           # .env, .git and node_modules out of the build context — and out of
           # any image layer.
           cp pipeline/docker/dockerignore.service service/.dockerignore
+          # The nginx config is staged the same way and for the same reason:
+          # the build context is the SERVICE repo, so anything this repo owns
+          # has to be copied in before the build can reference it.
+          cp pipeline/docker/nginx.ecs.conf service/nginx.ecs.conf
           echo "--- build context excludes ---"
           cat service/.dockerignore
 
@@ -271,7 +276,27 @@ jobs:
           ignore-unfixed: true
           vuln-type: os,library
 
+      - name: Generate an SBOM for each image
+        # An SBOM is the answer to "you have a CVE announcement and 40 images —
+        # which of them contain the package?". Trivy tells you what is
+        # vulnerable TODAY; the SBOM is what you grep in six months when the
+        # vulnerability is announced and the scanner has not caught up yet.
+        uses: anchore/sbom-action@v0
+        with:
+          image: local/${{ matrix.key }}-api:${{ needs.plan.outputs.short_sha }}
+          format: spdx-json
+          artifact-name: sbom-${{ matrix.key }}-api-${{ needs.plan.outputs.short_sha }}.spdx.json
+          output-file: sbom-api.spdx.json
+
+      - uses: anchore/sbom-action@v0
+        with:
+          image: local/${{ matrix.key }}-web:${{ needs.plan.outputs.short_sha }}
+          format: spdx-json
+          artifact-name: sbom-${{ matrix.key }}-web-${{ needs.plan.outputs.short_sha }}.spdx.json
+          output-file: sbom-web.spdx.json
+
       - name: Tag and push to ECR
+        id: push
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
           TAG: ${{ needs.plan.outputs.short_sha }}
@@ -285,8 +310,63 @@ jobs:
             # specific known-good one. `:latest` makes both impossible.
             docker tag "$src" "$dst"
             docker push "$dst"
-            echo "pushed $dst"
+            # The DIGEST, not the tag. A signature is over an immutable content
+            # address; signing a tag signs a pointer that could later move.
+            # ECR tags here are immutable, so this is belt and braces — but it
+            # is also the only form cosign will verify against reliably.
+            digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$dst" | cut -d@ -f2)"
+            echo "${c}_digest=${digest}" >> "$GITHUB_OUTPUT"
+            echo "pushed $dst@$digest"
           done
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Sign both images (keyless)
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ needs.plan.outputs.short_sha }}
+          COSIGN_YES: "true"
+        run: |
+          set -euo pipefail
+          # Keyless. There is no signing key to store, rotate or leak: cosign
+          # exchanges this workflow's OIDC token for a short-lived certificate
+          # from Fulcio, signs with it, and records the signature in the
+          # Rekor transparency log. The IDENTITY in that certificate is
+          # "this workflow, in this repo, on this ref" — which is a stronger
+          # claim than "someone who had the key".
+          #
+          # This is the same reasoning as OIDC-to-AWS, applied to artifacts
+          # instead of to API calls.
+          for c in api web; do
+            ref="${REGISTRY}/autodeployx/${{ matrix.key }}-${c}:${TAG}"
+            digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$ref" | cut -d@ -f2)"
+            cosign sign "${REGISTRY}/autodeployx/${{ matrix.key }}-${c}@${digest}"
+            cosign attest --predicate "sbom-${c}.spdx.json" --type spdxjson \
+              "${REGISTRY}/autodeployx/${{ matrix.key }}-${c}@${digest}"
+            echo "signed and attested ${c}"
+          done
+
+      - name: Record what was published
+        run: |
+          {
+            echo "### ${{ matrix.key }} supply chain"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| api digest | \`${{ steps.push.outputs.api_digest }}\` |"
+            echo "| web digest | \`${{ steps.push.outputs.web_digest }}\` |"
+            echo "| signed | keyless, via Fulcio + Rekor |"
+            echo "| SBOM | SPDX, attached as an attestation and as a build artifact |"
+            echo ""
+            echo "Verify from anywhere:"
+            echo ""
+            echo '```bash'
+            echo "cosign verify \\"
+            echo "  --certificate-identity-regexp '^https://github.com/${{ github.repository }}/' \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com \\"
+            echo "  <registry>/autodeployx/${{ matrix.key }}-api@${{ steps.push.outputs.api_digest }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------
   # Deploy. Gated on the `production` GitHub environment, which is also what
@@ -313,6 +393,33 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-deploy-${{ matrix.key }}-${{ github.run_id }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Verify both images were signed by THIS pipeline
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ needs.plan.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          # Signing an artifact nobody verifies is theatre. This is the half
+          # that matters: before ECS is told to run an image, prove the image
+          # was produced by this repo's build job and not pushed by hand.
+          #
+          # The identity is checked, not just the signature. "It has a valid
+          # signature" means someone signed it; "the certificate says
+          # github.com/<owner>/<repo>, issued by GitHub's OIDC provider, on
+          # this ref" means this pipeline signed it.
+          for c in api web; do
+            cosign verify \
+              --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "${REGISTRY}/autodeployx/${{ matrix.key }}-${c}:${TAG}" > /dev/null
+            echo "verified ${c}"
+          done
 
       - id: deploy
         name: Roll out ${{ matrix.key }} @ ${{ needs.plan.outputs.short_sha }}

@@ -41,6 +41,7 @@ jq -c '.services[]' services/services.json | while read -r svc; do
   echo "=== ${key} @ ${sha} (from ${dir}) ==="
 
   cp "${PIPELINE_DIR}/docker/dockerignore.service" "${dir}/.dockerignore"
+  cp "${PIPELINE_DIR}/docker/nginx.ecs.conf" "${dir}/nginx.ecs.conf"
 
   docker build \
     -f "${PIPELINE_DIR}/docker/Dockerfile.api" \

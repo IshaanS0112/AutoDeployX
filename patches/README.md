@@ -5,7 +5,22 @@ in those repos; they live here as patches rather than as forks, so the service
 repos stay the source of truth for their own code and you can read exactly what
 is being changed before applying it.
 
-Apply from inside each service repo:
+## Apply order matters
+
+For StrategySphere the two patches are **sequential**, not independent:
+
+```
+1. strategysphere-lint-parity.patch     establishes the standard
+2. strategysphere-health-endpoint.patch a change that conforms to it
+```
+
+Both touch `backend/app/main.py` and `backend/tests/test_api.py`. The
+lint-parity patch reformats most of the tree, so the health patch is generated
+against the already-formatted file. Applying them the other way round fails on
+context.
+
+FinSight has one patch and no ordering question — it already ships a
+`ruff.toml` and its CI already runs it.
 
 ```bash
 cd ../FinSight-360
@@ -14,8 +29,34 @@ git apply         ../AutoDeployX/patches/finsight-health-endpoint.patch
 git commit -am "health: check the database and report the deployed commit"
 ```
 
-All three were verified to apply cleanly against `main` and to leave each
-repo's test suite green.
+```bash
+cd ../StrategySphere-AI
+git apply --check ../AutoDeployX/patches/strategysphere-lint-parity.patch
+git apply         ../AutoDeployX/patches/strategysphere-lint-parity.patch
+git commit -am "lint: adopt ruff, matching FinSight-360"
+
+git apply --check ../AutoDeployX/patches/strategysphere-health-endpoint.patch
+git apply         ../AutoDeployX/patches/strategysphere-health-endpoint.patch
+git commit -am "health: check the database and report the deployed commit"
+```
+
+## Verification
+
+Regenerated and re-verified on **20 September 2026** against each repo's
+current `main`, because both had moved on since the patches were first written
+and two of the three no longer applied. Verified means: applied to a fresh
+checkout of the remote HEAD, then the repo's own suite and linter run.
+
+| patch | applies to | after applying |
+|---|---|---|
+| `finsight-health-endpoint` | `FinSight-360@5972b98` | **245 passed**, ruff clean |
+| `strategysphere-lint-parity` | `StrategySphere-AI@19bc632` | **226 passed**, ruff clean |
+| `strategysphere-health-endpoint` | the above, patched | **226 passed**, ruff clean |
+
+A patch set that is not re-verified against the current HEAD is a patch set
+that has quietly stopped working. This is gate G5 in `docs/architecture.md`,
+and it is the gate most likely to rot without anyone noticing, because nothing
+in CI applies these.
 
 ---
 
@@ -86,21 +127,39 @@ how this was caught.
 Found while wiring StrategySphere into the pipeline, not by looking for it: the
 pipeline's lint stage failed on a repo that had never been linted.
 
-**What was wrong**, relative to its sibling FinSight-360:
+**What was wrong**, relative to its sibling FinSight-360, measured on
+20 September 2026:
 
 - No `backend/ruff.toml`, so no agreed line length or rule set
-- `.github/workflows/ci.yml` ran tests but never ran a linter
-- One dead import (`SwotCategory`, unused in `tests/test_swot_engine.py`)
-- 12 style violations against FinSight's rule set (`UP038`, `SIM102`)
-- 14 files unformatted
+- `.github/workflows/ci.yml` ran tests and a migration round-trip, but never a
+  linter
+- **26 violations** against FinSight's rule set:
+
+  | rule | count | what it is |
+  |---|---|---|
+  | `UP038` | 13 | `isinstance(x, (int, float))` instead of `int \| float` |
+  | `B905` | 4 | `zip()` without an explicit `strict=` |
+  | `SIM300` | 3 | Yoda conditions in assertions |
+  | `SIM102` | 2 | collapsible nested `if` |
+  | `I001` | 2 | unsorted imports |
+  | `C408` | 1 | `dict()` where a literal would do |
+  | `UP037` | 1 | quoted annotation that no longer needs quoting |
+
+- 25 files unformatted
 
 Two sibling repos in the same portfolio, written in the same sprint, with
 different quality gates is the kind of inconsistency a reviewer notices.
 
-**What the patch does.** Copies FinSight's `ruff.toml` verbatim, removes the
-dead import, applies the resulting fixes, and adds a pinned `ruff` step to the
-CI workflow. Afterwards `ruff check` and `ruff format --check` are clean and
-all 137 tests still pass — verified, not assumed.
+**What the patch does.** Copies FinSight's `ruff.toml` verbatim, applies every
+fix, and adds a pinned `ruff` step to the CI workflow. Ten violations were
+auto-fixable, fourteen needed `--unsafe-fixes`, and the two `SIM102` collapses
+were done by hand because ruff will not rewrite a nested `if` on its own.
+
+Afterwards `ruff check` and `ruff format --check` are clean and all **226**
+tests still pass — verified, not assumed.
+
+The dead `SwotCategory` import the earlier version of this patch removed is
+gone from upstream already; that part of the patch is no longer needed.
 
 **After applying it,** set `checks.lint` to `true` for `strategysphere` in
 `services/services.json`. Until then the pipeline skips that gate and prints a
