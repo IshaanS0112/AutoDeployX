@@ -1,0 +1,68 @@
+name: CI
+
+# Lints the PIPELINE itself. A CI/CD project whose own workflows and scripts
+# are unlinted is not making a credible claim about engineering discipline.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint workflows, scripts and Dockerfiles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: actionlint
+        # Catches invalid workflow syntax, bad `needs` references, undefined
+        # matrix keys, and shell errors inside `run:` blocks.
+        uses: raven-actions/actionlint@v2
+        with:
+          fail-on-error: true
+
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck -x scripts/*.sh
+
+      - name: hadolint (Dockerfile.api)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: docker/Dockerfile.api
+          failure-threshold: warning
+
+      - name: hadolint (Dockerfile.frontend)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: docker/Dockerfile.frontend
+          failure-threshold: warning
+
+      - name: services.json is valid and complete
+        run: |
+          set -euo pipefail
+          jq -e '.services | length > 0' services/services.json > /dev/null
+          # Every service must declare the fields Terraform and the workflows
+          # index into. A missing key here fails at deploy time otherwise, in
+          # the middle of a rollout.
+          # $n is bound BEFORE the pipe: inside the pipe the context is the
+          # filtered array, where `.services` no longer exists.
+          jq -e '(.services|length) as $n
+                 | [.services[] | select(
+                     (.key|type=="string") and (.repo|type=="string") and
+                     (.alb_listener_port|type=="number") and (.health_path|type=="string") and
+                     (.db_name|type=="string") and (.db_user|type=="string") and
+                     (.checks.lint|type=="boolean") and (.checks.test|type=="boolean")
+                   )] | length == $n' services/services.json > /dev/null
+          # Two services cannot share an ALB listener port.
+          dupes=$(jq -r '[.services[].alb_listener_port] | group_by(.) | map(select(length>1)) | length' services/services.json)
+          if [ "$dupes" != "0" ]; then
+            echo "::error::Duplicate alb_listener_port in services/services.json"
+            exit 1
+          fi
+          echo "services.json OK"

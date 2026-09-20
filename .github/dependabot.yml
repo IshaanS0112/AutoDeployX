@@ -1,0 +1,26 @@
+version: 2
+updates:
+  # The pipeline pins every action to a major version. Dependabot is what keeps
+  # those pins from silently rotting into a supply-chain problem — a CI/CD repo
+  # that does not update its own actions is not making a credible claim about
+  # security in the pipeline.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "ci"
+
+  - package-ecosystem: terraform
+    directory: "/terraform"
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "infra"
+
+  - package-ecosystem: docker
+    directory: "/docker"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "docker"

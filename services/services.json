@@ -1,0 +1,59 @@
+{
+  "_comment": [
+    "Single source of truth for what AutoDeployX deploys.",
+    "Consumed by BOTH the GitHub Actions matrix (jq -> fromJSON) and Terraform",
+    "(jsondecode(file(...))). Adding a third service means adding an object",
+    "here and nothing else: no workflow edit, no new Terraform resource block.",
+    "That is the test of whether a pipeline is a pipeline or just a script that",
+    "happens to run twice."
+  ],
+  "services": [
+    {
+      "key": "finsight",
+      "display_name": "FinSight 360",
+      "repo": "IshaanS0112/FinSight-360",
+      "ref": "main",
+      "description": "Corporate financial health and risk intelligence",
+      "_checks_note": "This repo ships backend/ruff.toml and its own CI runs ruff. The pipeline enforces the same gate.",
+      "checks": { "lint": true, "test": true },
+      "alb_listener_port": 80,
+      "health_path": "/api/health",
+      "db_name": "finsight360",
+      "db_user": "finsight_app",
+      "task_cpu": 512,
+      "task_memory": 1024,
+      "desired_count": 1,
+      "containers": {
+        "web": { "port": 80, "dockerfile": "docker/Dockerfile.frontend" },
+        "api": { "port": 8000, "dockerfile": "docker/Dockerfile.api" }
+      },
+      "env": {
+        "REFERENCE_BENCHMARKS_PATH": ""
+      }
+    },
+    {
+      "key": "strategysphere",
+      "display_name": "StrategySphere AI",
+      "repo": "IshaanS0112/StrategySphere-AI",
+      "ref": "main",
+      "description": "Executive decision intelligence platform",
+      "_checks_note": "lint is false because this repo has no ruff.toml and its own CI never ran ruff, so its tree does not currently satisfy one. Turning this on without fixing that would make every deploy red on day one. Apply patches/strategysphere-lint-parity.patch, then flip this to true.",
+      "checks": { "lint": false, "test": true },
+      "alb_listener_port": 8080,
+      "health_path": "/api/health",
+      "db_name": "strategysphere",
+      "db_user": "strategy_app",
+      "task_cpu": 512,
+      "task_memory": 1024,
+      "desired_count": 1,
+      "containers": {
+        "web": { "port": 80, "dockerfile": "docker/Dockerfile.frontend" },
+        "api": { "port": 8000, "dockerfile": "docker/Dockerfile.api" }
+      },
+      "env": {
+        "INDUSTRY_BENCHMARKS_PATH": "",
+        "PRICING_DEFAULT_MARGIN_BASIS": "MARGIN"
+      }
+    }
+  ]
+}

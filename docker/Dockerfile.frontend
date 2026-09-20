@@ -1,0 +1,63 @@
+# syntax=docker/dockerfile:1.7
+# ---------------------------------------------------------------------------
+# AutoDeployX — React (Vite) build served by nginx.
+#
+# Build context is the SERVICE REPO ROOT. The only substantive difference from
+# the repo's own frontend Dockerfile is the nginx config: upstream proxies
+# /api/ to http://backend:8000/ (a compose service name). On ECS Fargate both
+# containers share one awsvpc network namespace, so the upstream is 127.0.0.1.
+# ---------------------------------------------------------------------------
+
+ARG NODE_VERSION=22
+
+# ---- Build stage ----------------------------------------------------------
+FROM node:${NODE_VERSION}-alpine AS build
+
+WORKDIR /app
+
+# Lockfile first — same cache-ordering argument as the API image. `npm ci`
+# (not `npm install`) so the build is reproducible from the lockfile and fails
+# loudly if package.json and the lock have drifted.
+COPY frontend/package.json frontend/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund
+
+COPY frontend/ ./
+
+# Vite inlines these at build time; they cannot be injected at runtime.
+# The app defaults to a same-origin "/api" base, which is what nginx serves,
+# so VITE_API_BASE_URL is deliberately left unset.
+ARG GIT_SHA=unknown
+ENV VITE_GIT_SHA=${GIT_SHA}
+
+RUN npm run build
+
+# ---- Runtime stage --------------------------------------------------------
+FROM nginx:1.27-alpine AS runtime
+
+ARG GIT_SHA=unknown
+ENV GIT_SHA=${GIT_SHA}
+
+# Drop the stock config; ours is the only server block.
+RUN rm -f /etc/nginx/conf.d/default.conf
+
+COPY --from=build /app/dist /usr/share/nginx/html
+COPY docker/nginx.ecs.conf /etc/nginx/conf.d/default.conf
+
+# nginx:alpine ships a non-root `nginx` user but the stock image still starts
+# as root to bind :80 and drop privileges per-worker. Rebinding to :8080 to run
+# the master process unprivileged too would mean the ALB target group and every
+# doc has to know about the odd port; the worker processes are already
+# unprivileged, so this is left as the standard image behaviour and flagged
+# here rather than silently.
+
+# Write the deployed SHA where a human (or smoke-test.sh) can read it back off
+# a live URL without hitting the API.
+RUN printf '%s\n' "${GIT_SHA}" > /usr/share/nginx/html/version.txt
+
+EXPOSE 80
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -qO- http://127.0.0.1/nginx-health >/dev/null || exit 1
+
+CMD ["nginx", "-g", "daemon off;"]

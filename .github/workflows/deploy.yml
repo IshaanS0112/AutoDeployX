@@ -1,0 +1,363 @@
+name: Deploy
+
+# git push -> lint -> test -> build -> scan -> push -> deploy -> verify.
+#
+# Read the `permissions` block first. `id-token: write` is what lets the job
+# request an OIDC token from GitHub; without it, aws-actions/configure-aws-
+# credentials cannot federate and there is no other credential anywhere in this
+# file. `contents: read` is the rest of the least-privilege story: this workflow
+# cannot write to the repo.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Which service to deploy"
+        required: true
+        type: choice
+        # GitHub rejects an empty string as a choice option, so "all" is the
+        # explicit sentinel rather than a blank default.
+        options: [all, finsight, strategysphere]
+        default: all
+
+permissions:
+  id-token: write   # REQUIRED for OIDC. Nothing works without it.
+  contents: read
+
+concurrency:
+  # One deploy at a time per branch. Two concurrent `aws ecs update-service`
+  # calls against the same service race, and the loser's task definition wins
+  # arbitrarily. Deploys are NOT cancelled in progress — killing a workflow
+  # mid-rollout leaves ECS shifting traffic with nothing watching it.
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  TRIVY_SEVERITY: HIGH,CRITICAL
+
+jobs:
+  # ---------------------------------------------------------------------
+  # Read services/services.json once and hand the matrix to every later job.
+  # The manifest is the single source of truth shared with Terraform.
+  # ---------------------------------------------------------------------
+  plan:
+    name: Resolve service matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+      short_sha: ${{ steps.build.outputs.short_sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: build
+        name: Build matrix from services/services.json
+        run: |
+          set -euo pipefail
+          filter='${{ github.event.inputs.service }}'
+          if [ -n "$filter" ] && [ "$filter" != "all" ]; then
+            matrix=$(jq -c --arg k "$filter" '{include: [.services[] | select(.key==$k)]}' services/services.json)
+          else
+            matrix=$(jq -c '{include: .services}' services/services.json)
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$(git rev-parse --short=8 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Services to process:"
+          echo "$matrix" | jq -r '.include[].key'
+
+  # ---------------------------------------------------------------------
+  # Lint and test the SERVICE's own code, in the service's own repo.
+  # This runs on pull requests too — the gate exists to stop a broken commit
+  # reaching the build stage, so it must not be conditional on branch.
+  # ---------------------------------------------------------------------
+  test:
+    name: Test ${{ matrix.key }}
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout ${{ matrix.repo }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          path: service
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: service/backend/requirements-dev.txt
+
+      - name: Install backend dependencies
+        working-directory: service/backend
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        # Manifest-driven, not unconditional. AutoDeployX deploys repos it does
+        # not own; imposing a lint standard they were never written against
+        # would make every deploy red on day one, and a permanently red
+        # pipeline is one nobody reads. `checks.lint` records which repos have
+        # actually adopted the gate. See the _checks_note in services.json.
+        if: ${{ matrix.checks.lint }}
+        working-directory: service/backend
+        run: |
+          pip install ruff==0.8.4
+          ruff check app tests
+          ruff format --check app tests
+
+      - name: Lint gate not enabled for ${{ matrix.key }}
+        if: ${{ !matrix.checks.lint }}
+        run: |
+          echo "::warning title=Lint gate off::${{ matrix.repo }} has no ruff config and its own CI does not lint."
+          echo "Apply patches/strategysphere-lint-parity.patch, then set checks.lint=true in services/services.json."
+
+      - name: Test (pytest)
+        working-directory: service/backend
+        # The models declare JSONB/UUID as dialect variants, so the API tests
+        # run the real app against SQLite with no database service needed.
+        run: pytest -q
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: service/frontend/package-lock.json
+
+      - name: Frontend type-check
+        working-directory: service/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+
+  # ---------------------------------------------------------------------
+  # Build, scan, push. Only on main — a PR gets the test gate above and
+  # nothing else, because a PR from a fork must never be able to push an
+  # image into the production registry.
+  # ---------------------------------------------------------------------
+  build:
+    name: Build ${{ matrix.key }}
+    needs: [plan, test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    outputs:
+      image_tag: ${{ needs.plan.outputs.short_sha }}
+    steps:
+      - name: Checkout pipeline
+        uses: actions/checkout@v4
+        with:
+          path: pipeline
+
+      - name: Checkout ${{ matrix.repo }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          path: service
+
+      - name: Stage build context
+        run: |
+          set -euo pipefail
+          # The Dockerfiles and the .dockerignore live in THIS repo; the source
+          # lives in the service repo. Copying the ignore file in is what keeps
+          # .env, .git and node_modules out of the build context — and out of
+          # any image layer.
+          cp pipeline/docker/dockerignore.service service/.dockerignore
+          echo "--- build context excludes ---"
+          cat service/.dockerignore
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # No AWS_ACCESS_KEY_ID anywhere. This exchanges the workflow's OIDC
+          # token for STS credentials that expire in an hour and are scoped by
+          # the role's policy to this project's ECR repos and ECS services.
+          # The role ARN is a repository VARIABLE, not a secret — it is useless
+          # without a token whose `sub` claim matches the trust policy.
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-build-${{ matrix.key }}-${{ github.run_id }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build API image
+        uses: docker/build-push-action@v6
+        with:
+          context: service
+          file: pipeline/docker/Dockerfile.api
+          # Loaded into the local daemon first, not pushed. Trivy scans it
+          # here; if it fails, nothing ever reaches the registry. Scanning
+          # after the push means the vulnerable image is already pullable.
+          load: true
+          push: false
+          tags: local/${{ matrix.key }}-api:${{ needs.plan.outputs.short_sha }}
+          build-args: |
+            GIT_SHA=${{ needs.plan.outputs.short_sha }}
+            BUILD_TIME=${{ github.event.repository.updated_at }}
+            SERVICE_NAME=${{ matrix.key }}
+          # BuildKit layer cache in the GitHub Actions cache backend. The
+          # dependency layer is reused across runs, so a source-only commit
+          # rebuilds in seconds. mode=max caches intermediate stages too, which
+          # is what makes the multi-stage builder stage cacheable.
+          cache-from: type=gha,scope=${{ matrix.key }}-api
+          cache-to: type=gha,scope=${{ matrix.key }}-api,mode=max
+          provenance: false
+
+      - name: Build web image
+        uses: docker/build-push-action@v6
+        with:
+          context: service
+          file: pipeline/docker/Dockerfile.frontend
+          load: true
+          push: false
+          tags: local/${{ matrix.key }}-web:${{ needs.plan.outputs.short_sha }}
+          build-args: |
+            GIT_SHA=${{ needs.plan.outputs.short_sha }}
+          cache-from: type=gha,scope=${{ matrix.key }}-web
+          cache-to: type=gha,scope=${{ matrix.key }}-web,mode=max
+          provenance: false
+
+      - name: Record image sizes
+        run: |
+          set -euo pipefail
+          {
+            echo "### ${{ matrix.key }} image sizes"
+            echo ""
+            echo "| image | size |"
+            echo "|---|---|"
+            docker image inspect local/${{ matrix.key }}-api:${{ needs.plan.outputs.short_sha }} \
+              --format '| api | {{ printf "%.0f" (divf .Size 1048576) }} MB |'
+            docker image inspect local/${{ matrix.key }}-web:${{ needs.plan.outputs.short_sha }} \
+              --format '| web | {{ printf "%.0f" (divf .Size 1048576) }} MB |'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Scan API image (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: local/${{ matrix.key }}-api:${{ needs.plan.outputs.short_sha }}
+          format: table
+          # THE GATE. A HIGH or CRITICAL CVE with a fix available fails the
+          # build and no image is pushed.
+          exit-code: "1"
+          severity: ${{ env.TRIVY_SEVERITY }}
+          # Unfixed CVEs are reported but do not fail the build: there is no
+          # action available to take on them, and failing on them means the
+          # pipeline is red for reasons nobody can resolve, which trains you to
+          # bypass it. That is a worse security posture than not gating at all.
+          ignore-unfixed: true
+          vuln-type: os,library
+
+      - name: Scan web image (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: local/${{ matrix.key }}-web:${{ needs.plan.outputs.short_sha }}
+          format: table
+          exit-code: "1"
+          severity: ${{ env.TRIVY_SEVERITY }}
+          ignore-unfixed: true
+          vuln-type: os,library
+
+      - name: Tag and push to ECR
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          TAG: ${{ needs.plan.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          for c in api web; do
+            src="local/${{ matrix.key }}-${c}:${TAG}"
+            dst="${REGISTRY}/autodeployx/${{ matrix.key }}-${c}:${TAG}"
+            # Tagged with the git SHA, never :latest. You must be able to say
+            # exactly which commit is serving production, and roll back to a
+            # specific known-good one. `:latest` makes both impossible.
+            docker tag "$src" "$dst"
+            docker push "$dst"
+            echo "pushed $dst"
+          done
+
+  # ---------------------------------------------------------------------
+  # Deploy. Gated on the `production` GitHub environment, which is also what
+  # the IAM trust policy names — so protection rules configured there are a
+  # real control, not just a UI badge.
+  # ---------------------------------------------------------------------
+  deploy:
+    name: Deploy ${{ matrix.key }}
+    needs: [plan, build]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.service_url }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1   # two services, one shared RDS — deploy them in order
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-deploy-${{ matrix.key }}-${{ github.run_id }}
+
+      - id: deploy
+        name: Roll out ${{ matrix.key }} @ ${{ needs.plan.outputs.short_sha }}
+        env:
+          SERVICE_KEY: ${{ matrix.key }}
+          IMAGE_TAG: ${{ needs.plan.outputs.short_sha }}
+          CLUSTER: ${{ vars.ECS_CLUSTER }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+        run: ./scripts/deploy.sh
+
+      - name: Smoke test the live URL
+        env:
+          SERVICE_URL: ${{ steps.deploy.outputs.service_url }}
+          EXPECTED_SHA: ${{ needs.plan.outputs.short_sha }}
+          HEALTH_PATH: ${{ matrix.health_path }}
+        run: ./scripts/smoke-test.sh
+
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.key }}"
+            echo ""
+            echo "- commit: \`${{ needs.plan.outputs.short_sha }}\`"
+            echo "- url: ${{ steps.deploy.outputs.service_url }}"
+            echo "- result: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: On failure, surface what ECS decided
+        if: failure()
+        env:
+          SERVICE_KEY: ${{ matrix.key }}
+          CLUSTER: ${{ vars.ECS_CLUSTER }}
+        run: |
+          set +e
+          svc="${CLUSTER}-${SERVICE_KEY}"
+          echo "::group::Service events (most recent first)"
+          aws ecs describe-services --cluster "$CLUSTER" --services "$svc" \
+            --query 'services[0].events[0:15].[createdAt,message]' --output table
+          echo "::endgroup::"
+          echo "::group::Deployment state"
+          aws ecs describe-services --cluster "$CLUSTER" --services "$svc" \
+            --query 'services[0].deployments[].[status,rolloutState,rolloutStateReason,taskDefinition,runningCount,desiredCount,failedTasks]' \
+            --output table
+          echo "::endgroup::"
+          echo "If rolloutState is ROLLBACK_SUCCESSFUL, the circuit breaker did its job:"
+          echo "the previous task definition is serving traffic and the site is up."
+          echo "See docs/runbook.md."

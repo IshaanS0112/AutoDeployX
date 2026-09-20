@@ -1,0 +1,554 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index cd79463..0240c31 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -31,6 +31,14 @@ jobs:
+       - name: Install dependencies
+         run: pip install -r requirements-dev.txt
+ 
++      - name: Lint
++        # Pinned, not floating: an unpinned linter turns a new ruff release
++        # into a red build on a commit that changed nothing.
++        run: |
++          pip install ruff==0.8.4
++          ruff check app tests scripts
++          ruff format --check app tests scripts
++
+       - name: Run tests
+         # No services block. The models declare JSONB and UUID as dialect
+         # variants, so the API tests exercise the real app against SQLite and
+diff --git a/backend/app/config.py b/backend/app/config.py
+index 8f3be8c..e2c7658 100644
+--- a/backend/app/config.py
++++ b/backend/app/config.py
+@@ -31,11 +31,11 @@ class Settings(BaseSettings):
+     # A metric is only called a strength or a weakness once it clears a
+     # relative band around its benchmark. Without a dead zone every company is
+     # simultaneously strong and weak at everything by a rounding error.
+-    swot_neutral_band_pct: float = 5.0     # +/- this % of benchmark = not a factor
+-    swot_score_2_pct: float = 10.0         # relative deviation for impact_score 2
++    swot_neutral_band_pct: float = 5.0  # +/- this % of benchmark = not a factor
++    swot_score_2_pct: float = 10.0  # relative deviation for impact_score 2
+     swot_score_3_pct: float = 25.0
+     swot_score_4_pct: float = 50.0
+-    swot_score_5_pct: float = 100.0        # >= this deviation -> impact_score 5
++    swot_score_5_pct: float = 100.0  # >= this deviation -> impact_score 5
+ 
+     # Peer-derived benchmarks need enough peers to mean anything. Below this
+     # count the engine falls back to the industry benchmark table and records
+@@ -75,7 +75,7 @@ class Settings(BaseSettings):
+     # The penalty term below corrects for that. Setting it to 0.0 reproduces
+     # the original formula exactly; see docs/architecture.md.
+     swot_weakness_penalty: float = 0.5
+-    swot_neutral_impact: float = 3.0       # weakness level at which no penalty applies
++    swot_neutral_impact: float = 3.0  # weakness level at which no penalty applies
+ 
+     # --- Pricing ------------------------------------------------------------
+     # "target_margin_pct" is ambiguous shorthand: cost x (1 + m) is a MARKUP,
+@@ -83,13 +83,13 @@ class Settings(BaseSettings):
+     # 28.6% margin, not 40%. MARGIN basis (cost / (1 - m)) yields 166.67, which
+     # actually delivers 40%. Default is the correct reading; MARKUP remains
+     # available per-request. Documented in docs/architecture.md.
+-    pricing_default_margin_basis: str = "MARGIN"     # MARGIN | MARKUP
++    pricing_default_margin_basis: str = "MARGIN"  # MARGIN | MARKUP
+ 
+-    pricing_w_cost_plus: float = 0.5       # weight on the cost-plus anchor
+-    pricing_w_competitor: float = 0.5      # weight on the competitor benchmark
+-    pricing_value_coefficient: float = 0.10   # k in 1 + k*(feature delta)
++    pricing_w_cost_plus: float = 0.5  # weight on the cost-plus anchor
++    pricing_w_competitor: float = 0.5  # weight on the competitor benchmark
++    pricing_value_coefficient: float = 0.10  # k in 1 + k*(feature delta)
+     pricing_value_adjustment_cap: float = 0.30  # clamp adjustment to +/- 30%
+-    pricing_range_spread: float = 0.10     # +/- 10% band around the point estimate
++    pricing_range_spread: float = 0.10  # +/- 10% band around the point estimate
+ 
+     # Competitor prices that disagree wildly make the benchmark meaningless.
+     # Above this coefficient of variation the result is flagged low-confidence.
+@@ -124,9 +124,7 @@ class Settings(BaseSettings):
+ 
+         pricing_sum = self.pricing_w_cost_plus + self.pricing_w_competitor
+         if abs(pricing_sum - 1.0) > 1e-6:
+-            raise ValueError(
+-                f"Pricing anchor weights must sum to 1.0, got {pricing_sum:.4f}."
+-            )
++            raise ValueError(f"Pricing anchor weights must sum to 1.0, got {pricing_sum:.4f}.")
+ 
+         if self.quadrant_low_threshold >= self.quadrant_high_threshold:
+             raise ValueError("quadrant_low_threshold must be below quadrant_high_threshold")
+diff --git a/backend/app/enums.py b/backend/app/enums.py
+index c8a62cc..e8211a2 100644
+--- a/backend/app/enums.py
++++ b/backend/app/enums.py
+@@ -44,9 +44,9 @@ class MarginBasis(str, Enum):
+ class BenchmarkBasis(str, Enum):
+     """Where a SWOT metric's comparison point came from."""
+ 
+-    PEER_SET = "PEER_SET"           # median of the competitors supplied
+-    INDUSTRY_TABLE = "INDUSTRY_TABLE"   # configured industry reference band
+-    UNAVAILABLE = "UNAVAILABLE"     # metric skipped, no benchmark to compare to
++    PEER_SET = "PEER_SET"  # median of the competitors supplied
++    INDUSTRY_TABLE = "INDUSTRY_TABLE"  # configured industry reference band
++    UNAVAILABLE = "UNAVAILABLE"  # metric skipped, no benchmark to compare to
+ 
+ 
+ class NarrativeSource(str, Enum):
+diff --git a/backend/app/main.py b/backend/app/main.py
+index ffa1ad2..bbfe467 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -13,9 +13,7 @@ from app.db.session import Base, engine
+ from app.routers import analysis, companies
+ from app.services.benchmarks import load_industry_benchmarks
+ 
+-logging.basicConfig(
+-    level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+-)
++logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+ logger = logging.getLogger("strategysphere")
+ 
+ 
+diff --git a/backend/app/routers/companies.py b/backend/app/routers/companies.py
+index 2da0f3f..08e8a20 100644
+--- a/backend/app/routers/companies.py
++++ b/backend/app/routers/companies.py
+@@ -57,8 +57,6 @@ def add_competitor(company: CurrentCompany, payload: CompetitorCreate, db: DbSes
+     return competitor
+ 
+ 
+-@router.get(
+-    "/{company_id}/competitors", response_model=list[CompetitorOut], tags=["competitors"]
+-)
++@router.get("/{company_id}/competitors", response_model=list[CompetitorOut], tags=["competitors"])
+ def list_competitors(company: CurrentCompany):
+     return company.competitors
+diff --git a/backend/app/schemas/__init__.py b/backend/app/schemas/__init__.py
+index cd78cd5..3187298 100644
+--- a/backend/app/schemas/__init__.py
++++ b/backend/app/schemas/__init__.py
+@@ -24,7 +24,7 @@ FEATURE_SCORE_MAX = 5.0
+ def _validate_feature_scores(scores: dict[str, Any]) -> dict[str, float]:
+     cleaned: dict[str, float] = {}
+     for name, value in (scores or {}).items():
+-        if isinstance(value, bool) or not isinstance(value, (int, float)):
++        if isinstance(value, bool) or not isinstance(value, int | float):
+             raise ValueError(f"feature_scores['{name}'] must be a number")
+         if not FEATURE_SCORE_MIN <= float(value) <= FEATURE_SCORE_MAX:
+             raise ValueError(
+@@ -62,9 +62,12 @@ class CompanyCreate(BaseModel):
+     @classmethod
+     def check_market_share(cls, value: dict[str, Any]) -> dict[str, Any]:
+         share = value.get("market_share_pct")
+-        if isinstance(share, (int, float)) and not isinstance(share, bool):
+-            if not 0 <= float(share) <= 100:
+-                raise ValueError("financial_data.market_share_pct must be between 0 and 100")
++        if (
++            isinstance(share, int | float)
++            and not isinstance(share, bool)
++            and not 0 <= float(share) <= 100
++        ):
++            raise ValueError("financial_data.market_share_pct must be between 0 and 100")
+         return value
+ 
+ 
+@@ -139,7 +142,9 @@ class MarketAttractivenessOut(BaseModel):
+ 
+ 
+ class PricingRequest(BaseModel):
+-    cost_base: float = Field(gt=0, description="Unit cost in the same currency as competitor prices")
++    cost_base: float = Field(
++        gt=0, description="Unit cost in the same currency as competitor prices"
++    )
+     # Upper bound of 0.95 rather than 1.0: on MARGIN basis, cost / (1 - m) at
+     # m = 0.99 returns 100x cost, which is arithmetically fine and
+     # commercially absurd. 0.95 is already a 20x multiple.
+diff --git a/backend/app/services/attractiveness_matrix.py b/backend/app/services/attractiveness_matrix.py
+index c8cf2ae..33a26d5 100644
+--- a/backend/app/services/attractiveness_matrix.py
++++ b/backend/app/services/attractiveness_matrix.py
+@@ -65,11 +65,9 @@ class AttractivenessResult:
+     calculation_basis: dict[str, Any] = field(default_factory=dict)
+ 
+ 
+-def _axis_score(
+-    raw: Any, bands: tuple[float, ...], label: str, trace: dict[str, Any]
+-) -> float:
++def _axis_score(raw: Any, bands: tuple[float, ...], label: str, trace: dict[str, Any]) -> float:
+     """Band-score a market input, falling back to neutral when absent."""
+-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
++    if isinstance(raw, int | float) and not isinstance(raw, bool):
+         score = float(band_score(float(raw), bands))
+         trace[label] = {"raw": float(raw), "score": score, "bands": list(bands), "imputed": False}
+         return score
+@@ -139,9 +137,7 @@ def compute_competitive_strength(
+             "the axis; set swot_weakness_penalty=0 to recover the original formula "
+             "whenever at least one strength was scored."
+         ),
+-        "mean_strength_impact": round(float(mean(strength_scores)), 4)
+-        if strength_scores
+-        else None,
++        "mean_strength_impact": round(float(mean(strength_scores)), 4) if strength_scores else None,
+         "mean_weakness_impact": round(raw_weakness, 4),
+         "strength_factor_count": len(strength_scores),
+         "weakness_factor_count": len(weakness_scores),
+diff --git a/backend/app/services/benchmarks.py b/backend/app/services/benchmarks.py
+index 8de9ff9..7f76d75 100644
+--- a/backend/app/services/benchmarks.py
++++ b/backend/app/services/benchmarks.py
+@@ -197,7 +197,7 @@ def peer_median(peer_financials: list[dict], metric_key: str, minimum: int) -> f
+         float(financials[metric_key])
+         for financials in peer_financials
+         if isinstance(financials, dict)
+-        and isinstance(financials.get(metric_key), (int, float))
++        and isinstance(financials.get(metric_key), int | float)
+         and not isinstance(financials.get(metric_key), bool)
+     ]
+     if len(values) < minimum:
+diff --git a/backend/app/services/market_structure.py b/backend/app/services/market_structure.py
+index 58d94d4..7a7d92d 100644
+--- a/backend/app/services/market_structure.py
++++ b/backend/app/services/market_structure.py
+@@ -65,12 +65,15 @@ class ConcentrationResult:
+ 
+ def _clean_shares(company_share: float | None, competitors: list[dict]) -> list[dict[str, Any]]:
+     shares: list[dict[str, Any]] = []
+-    if isinstance(company_share, (int, float)) and not isinstance(company_share, bool):
+-        if company_share > 0:
+-            shares.append({"name": "__focal_company__", "market_share_pct": float(company_share)})
++    if (
++        isinstance(company_share, int | float)
++        and not isinstance(company_share, bool)
++        and company_share > 0
++    ):
++        shares.append({"name": "__focal_company__", "market_share_pct": float(company_share)})
+     for competitor in competitors:
+         value = competitor.get("market_share_pct")
+-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
++        if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+             shares.append(
+                 {
+                     "name": str(competitor.get("competitor_name", "unnamed")),
+@@ -101,7 +104,7 @@ def price_dispersion(prices: list[float]) -> float | None:
+     here: the competitor set is the whole population being described, not a
+     sample drawn from a larger one.
+     """
+-    usable = [float(p) for p in prices if isinstance(p, (int, float)) and not isinstance(p, bool)]
++    usable = [float(p) for p in prices if isinstance(p, int | float) and not isinstance(p, bool)]
+     if len(usable) < 2:
+         return None
+     average = mean(usable)
+@@ -162,7 +165,9 @@ def assess_market_structure(
+     if cv is not None:
+         if cv <= _COMMODITISED_CV:
+             dispersion_adjustment = 0.5
+-            dispersion_note = f"prices tightly clustered (CV {cv:.3f}) - commoditised, raises rivalry"
++            dispersion_note = (
++                f"prices tightly clustered (CV {cv:.3f}) - commoditised, raises rivalry"
++            )
+         elif cv >= _DIFFERENTIATED_CV:
+             dispersion_adjustment = -0.5
+             dispersion_note = f"prices widely spread (CV {cv:.3f}) - differentiated, lowers rivalry"
+diff --git a/backend/app/services/pricing_engine.py b/backend/app/services/pricing_engine.py
+index a3fced8..8a84528 100644
+--- a/backend/app/services/pricing_engine.py
++++ b/backend/app/services/pricing_engine.py
+@@ -85,9 +85,7 @@ def cost_plus_price(cost_base: float, target_margin_pct: float, basis: MarginBas
+ 
+ def _feature_average(scores: dict) -> float | None:
+     usable = [
+-        float(v)
+-        for v in scores.values()
+-        if isinstance(v, (int, float)) and not isinstance(v, bool)
++        float(v) for v in scores.values() if isinstance(v, int | float) and not isinstance(v, bool)
+     ]
+     return float(mean(usable)) if usable else None
+ 
+@@ -152,9 +150,7 @@ def compute_value_adjustment(
+     cap = settings.pricing_value_adjustment_cap
+     factor = max(1.0 - cap, min(1.0 + cap, raw_factor))
+ 
+-    dropped = sorted(
+-        (set(company_scores.keys()) | competitor_features) - set(shared)
+-    )
++    dropped = sorted((set(company_scores.keys()) | competitor_features) - set(shared))
+ 
+     return round(factor, 6), {
+         "applied": True,
+@@ -190,7 +186,7 @@ def run_pricing_engine(
+         float(c["price_point"])
+         for c in competitors
+         if isinstance(c, dict)
+-        and isinstance(c.get("price_point"), (int, float))
++        and isinstance(c.get("price_point"), int | float)
+         and not isinstance(c.get("price_point"), bool)
+         and c["price_point"] > 0
+     ]
+diff --git a/backend/app/services/report_generator.py b/backend/app/services/report_generator.py
+index 7a5723d..2d5933a 100644
+--- a/backend/app/services/report_generator.py
++++ b/backend/app/services/report_generator.py
+@@ -292,9 +292,7 @@ def generate_narrative(context: dict[str, Any], settings: Settings) -> dict[str,
+     try:
+         from anthropic import Anthropic
+ 
+-        client = Anthropic(
+-            api_key=settings.anthropic_api_key, timeout=settings.llm_timeout_seconds
+-        )
++        client = Anthropic(api_key=settings.anthropic_api_key, timeout=settings.llm_timeout_seconds)
+         response = client.messages.create(
+             model=settings.anthropic_model,
+             max_tokens=settings.llm_max_tokens,
+diff --git a/backend/app/services/swot_engine.py b/backend/app/services/swot_engine.py
+index 56faac1..3df257b 100644
+--- a/backend/app/services/swot_engine.py
++++ b/backend/app/services/swot_engine.py
+@@ -35,8 +35,8 @@ from app.services.market_structure import ConcentrationResult
+ 
+ # Band edges for market-level inputs, ascending. A value below the first edge
+ # scores 1; at or above the last edge scores 5.
+-MARKET_GROWTH_BANDS = (3.0, 6.0, 10.0, 15.0)          # annual %, higher better
+-MARKET_SIZE_BANDS = (1.0, 5.0, 20.0, 75.0)            # USD bn, higher better
++MARKET_GROWTH_BANDS = (3.0, 6.0, 10.0, 15.0)  # annual %, higher better
++MARKET_SIZE_BANDS = (1.0, 5.0, 20.0, 75.0)  # USD bn, higher better
+ 
+ _REGULATORY_OUTLOOK = {
+     "FAVOURABLE": (SwotCategory.OPPORTUNITY, "Regulatory outlook assessed as favourable"),
+@@ -52,7 +52,7 @@ class SwotFactor:
+     category: SwotCategory
+     evidence: str
+     impact_score: int
+-    source: str                       # computed_financial | computed_market | analyst_input
++    source: str  # computed_financial | computed_market | analyst_input
+     metric: str | None = None
+     benchmark_basis: str | None = None
+ 
+@@ -87,7 +87,10 @@ class SwotResult:
+ # Scoring primitives
+ # --------------------------------------------------------------------------
+ 
+-def favourable_deviation_pct(value: float, benchmark: float, higher_is_better: bool) -> float | None:
++
++def favourable_deviation_pct(
++    value: float, benchmark: float, higher_is_better: bool
++) -> float | None:
+     """Signed deviation from benchmark, in percent, positive = good for the firm.
+ 
+     Returns ``None`` when the benchmark is zero — a relative comparison against
+@@ -127,7 +130,7 @@ def band_score(value: float, bands: tuple[float, ...]) -> int:
+ def _coerce_number(raw: Any) -> float | None:
+     if isinstance(raw, bool) or raw is None:
+         return None
+-    if isinstance(raw, (int, float)):
++    if isinstance(raw, int | float):
+         return float(raw)
+     return None
+ 
+@@ -136,6 +139,7 @@ def _coerce_number(raw: Any) -> float | None:
+ # Strengths / weaknesses from financial metrics
+ # --------------------------------------------------------------------------
+ 
++
+ def _score_financial_metrics(
+     *,
+     financial_data: dict,
+@@ -190,7 +194,9 @@ def _score_financial_metrics(
+ 
+         impact = impact_from_deviation(abs(deviation), settings)
+         category = SwotCategory.STRENGTH if deviation > 0 else SwotCategory.WEAKNESS
+-        basis_label = "peer-set median" if basis is BenchmarkBasis.PEER_SET else "industry benchmark"
++        basis_label = (
++            "peer-set median" if basis is BenchmarkBasis.PEER_SET else "industry benchmark"
++        )
+         direction = "above" if deviation > 0 else "below"
+ 
+         evidence = (
+@@ -222,6 +228,7 @@ def _score_financial_metrics(
+ # Opportunities / threats from market inputs
+ # --------------------------------------------------------------------------
+ 
++
+ def _score_market_inputs(
+     *,
+     market_data: dict,
+@@ -352,6 +359,7 @@ def _score_market_inputs(
+ # Analyst qualitative pass-through
+ # --------------------------------------------------------------------------
+ 
++
+ def _normalise_qualitative(raw_inputs: list) -> tuple[list[SwotFactor], list[dict[str, Any]]]:
+     factors: list[SwotFactor] = []
+     rejected: list[dict[str, Any]] = []
+@@ -394,6 +402,7 @@ def _normalise_qualitative(raw_inputs: list) -> tuple[list[SwotFactor], list[dic
+ # Entry point
+ # --------------------------------------------------------------------------
+ 
++
+ def run_swot_analysis(
+     *,
+     financial_data: dict,
+@@ -406,9 +415,7 @@ def run_swot_analysis(
+ ) -> SwotResult:
+     """Score a full SWOT grid. Deterministic: same inputs, same output, no LLM."""
+     benchmark_table, provenance = bench.load_industry_benchmarks(settings.industry_benchmarks_path)
+-    peer_financials = [
+-        c.get("financial_data") or {} for c in competitors if isinstance(c, dict)
+-    ]
++    peer_financials = [c.get("financial_data") or {} for c in competitors if isinstance(c, dict)]
+ 
+     financial_factors, financial_trace = _score_financial_metrics(
+         financial_data=financial_data,
+diff --git a/backend/ruff.toml b/backend/ruff.toml
+new file mode 100644
+index 0000000..e2b72b2
+--- /dev/null
++++ b/backend/ruff.toml
+@@ -0,0 +1,15 @@
++line-length = 100
++target-version = "py310"
++
++[lint]
++select = ["E", "F", "I", "UP", "B", "SIM", "C4"]
++ignore = [
++    "E501",   # line length is handled by the formatter
++    "B008",   # FastAPI's Depends() in defaults is the documented pattern
++]
++
++[lint.per-file-ignores]
++# Test fixtures import after setting environment variables, which has to happen
++# before app.config is imported anywhere.
++"tests/conftest.py" = ["E402"]
++"tests/*" = ["SIM117"]
+diff --git a/backend/scripts/load_case_study.py b/backend/scripts/load_case_study.py
+index 588e5cf..8f87e49 100755
+--- a/backend/scripts/load_case_study.py
++++ b/backend/scripts/load_case_study.py
+@@ -33,9 +33,7 @@ def call(api: str, path: str, payload: dict | None = None, method: str = "GET")
+         detail = exc.read().decode(errors="replace")
+         raise SystemExit(f"{method} {path} failed with {exc.code}: {detail}") from exc
+     except urllib.error.URLError as exc:
+-        raise SystemExit(
+-            f"Could not reach {url} ({exc.reason}). Is the backend running?"
+-        ) from exc
++        raise SystemExit(f"Could not reach {url} ({exc.reason}). Is the backend running?") from exc
+ 
+ 
+ def main() -> int:
+@@ -60,9 +58,7 @@ def main() -> int:
+     print(f"Created company {company['name']} ({company_id})")
+ 
+     for competitor in case.get("competitors", []):
+-        created = call(
+-            args.api, f"/companies/{company_id}/competitors", competitor, method="POST"
+-        )
++        created = call(args.api, f"/companies/{company_id}/competitors", competitor, method="POST")
+         print(f"  + competitor {created['competitor_name']}")
+ 
+     if not args.run_all:
+@@ -95,9 +91,7 @@ def main() -> int:
+             f"confidence {pricing['reasoning']['confidence']})"
+         )
+ 
+-    report = call(
+-        args.api, f"/companies/{company_id}/generate-strategy-report", {}, method="POST"
+-    )
++    report = call(args.api, f"/companies/{company_id}/generate-strategy-report", {}, method="POST")
+     print(f"Report: narrated by {report['narrative_source']}")
+     print("\n" + report["ai_narrative"]["executive_summary"])
+     return 0
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index c2b86af..2550546 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -46,12 +46,12 @@ def settings() -> Settings:
+ def strong_financials() -> dict:
+     """A company comfortably ahead of the default industry bands on every axis."""
+     return {
+-        "revenue_growth_pct": 22.0,      # vs 8.0 default -> +175%
+-        "gross_margin_pct": 62.0,        # vs 40.0        -> +55%
+-        "operating_margin_pct": 21.0,    # vs 12.0        -> +75%
+-        "net_margin_pct": 14.0,          # vs 8.0         -> +75%
+-        "market_share_pct": 28.0,        # vs 10.0        -> +180%
+-        "debt_to_equity": 0.4,           # vs 1.0, lower is better -> +60%
++        "revenue_growth_pct": 22.0,  # vs 8.0 default -> +175%
++        "gross_margin_pct": 62.0,  # vs 40.0        -> +55%
++        "operating_margin_pct": 21.0,  # vs 12.0        -> +75%
++        "net_margin_pct": 14.0,  # vs 8.0         -> +75%
++        "market_share_pct": 28.0,  # vs 10.0        -> +180%
++        "debt_to_equity": 0.4,  # vs 1.0, lower is better -> +60%
+     }
+ 
+ 
+diff --git a/backend/tests/test_attractiveness_matrix.py b/backend/tests/test_attractiveness_matrix.py
+index f860ca1..42d59f1 100644
+--- a/backend/tests/test_attractiveness_matrix.py
++++ b/backend/tests/test_attractiveness_matrix.py
+@@ -103,11 +103,11 @@ class TestQuadrantPlacement:
+         [
+             (4.5, 4.5, Quadrant.INVEST_GROW),
+             (3.51, 3.51, Quadrant.INVEST_GROW),
+-            (3.5, 3.5, Quadrant.SELECTIVE_INVEST),    # strictly greater than, not >=
++            (3.5, 3.5, Quadrant.SELECTIVE_INVEST),  # strictly greater than, not >=
+             (4.5, 2.0, Quadrant.SELECTIVE_INVEST),
+             (2.0, 4.5, Quadrant.SELECTIVE_INVEST),
+             (2.49, 2.49, Quadrant.HARVEST_DIVEST),
+-            (2.5, 2.5, Quadrant.SELECTIVE_INVEST),    # strictly less than, not <=
++            (2.5, 2.5, Quadrant.SELECTIVE_INVEST),  # strictly less than, not <=
+             (1.0, 1.0, Quadrant.HARVEST_DIVEST),
+         ],
+     )
+@@ -144,7 +144,7 @@ class TestAttractivenessScore:
+                 "industry_operating_margin_pct": 60.0,
+             },
+             swot=swot_with([5, 5]),
+-            competitive_intensity_score=1.0,   # inverted to 5
++            competitive_intensity_score=1.0,  # inverted to 5
+             settings=settings,
+         )
+         assert result.overall_attractiveness_score == pytest.approx(5.0)
+@@ -158,7 +158,7 @@ class TestAttractivenessScore:
+                 "industry_operating_margin_pct": 0.0,
+             },
+             swot=swot_with([1]),
+-            competitive_intensity_score=5.0,   # inverted to 1
++            competitive_intensity_score=5.0,  # inverted to 1
+             settings=settings,
+         )
+         assert result.overall_attractiveness_score == pytest.approx(1.0)
+diff --git a/backend/tests/test_swot_engine.py b/backend/tests/test_swot_engine.py
+index 1cd1a85..cfe31dc 100644
+--- a/backend/tests/test_swot_engine.py
++++ b/backend/tests/test_swot_engine.py
+@@ -11,7 +11,7 @@ from __future__ import annotations
+ import pytest
+ 
+ from app.config import Settings
+-from app.enums import BenchmarkBasis, SwotCategory
++from app.enums import BenchmarkBasis
+ from app.services.market_structure import assess_market_structure
+ from app.services.swot_engine import (
+     band_score,
+@@ -47,9 +47,9 @@ class TestImpactBuckets:
+     @pytest.mark.parametrize(
+         ("deviation", "expected"),
+         [
+-            (5.0, 1),      # just past the neutral band
++            (5.0, 1),  # just past the neutral band
+             (9.99, 1),
+-            (10.0, 2),     # exactly on an edge lands in the higher bucket
++            (10.0, 2),  # exactly on an edge lands in the higher bucket
+             (24.99, 2),
+             (25.0, 3),
+             (49.99, 3),
+@@ -220,9 +220,9 @@ class TestFullAnalysis:
+         scores = [f.impact_score for f in result.strengths]
+         assert scores == sorted(scores, reverse=True)
+ 
+-    def test_analysis_is_deterministic(self, strong_financials, growth_market, competitors, settings):
++    def test_analysis_is_deterministic(
++        self, strong_financials, growth_market, competitors, settings
++    ):
+         first = self._run(strong_financials, growth_market, competitors, settings)
+         second = self._run(strong_financials, growth_market, competitors, settings)
+-        assert [f.to_dict() for f in first.all_factors] == [
+-            f.to_dict() for f in second.all_factors
+-        ]
++        assert [f.to_dict() for f in first.all_factors] == [f.to_dict() for f in second.all_factors]
