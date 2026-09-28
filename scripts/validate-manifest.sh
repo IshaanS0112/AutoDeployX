@@ -67,6 +67,40 @@ validate() {
            )] | length == $n' "$file" >/dev/null \
     || fail "a service is missing a required field or has the wrong type (see the jq filter in this script)"
 
+  # --- migrations + connection pool -------------------------------------
+  jq -e '(.services|length) as $n
+         | [.services[] | select(
+             (.migrations.enabled|type=="boolean") and
+             (.migrations.command|type=="array") and (.migrations.command|length > 0) and
+             (.migrations.timeout_seconds|type=="number") and
+             (.db.pool_size|type=="number") and (.db.max_overflow|type=="number") and
+             (.db.pool_recycle_seconds|type=="number") and
+             (.db.pool_timeout_seconds|type=="number")
+           )] | length == $n' "$file" >/dev/null \
+    || fail "a service is missing its migrations{} or db{} block, or a field has the wrong type"
+
+  # THE CONNECTION BUDGET.
+  #
+  # db.t3.micro allows roughly 87 connections (LEAST({DBInstanceClassMemory/
+  # 9531392}, 5000) on 1GB). Every task opens up to pool_size + max_overflow,
+  # and a rolling deploy runs at up to deployment_maximum_percent — 200% — so
+  # the peak is DOUBLE the steady-state count. A migration task adds one more.
+  #
+  # Exceeding it does not fail the deploy. It fails the NEXT request, with
+  # "FATAL: remaining connection slots are reserved", on a service that has
+  # just gone green. That is why this is a gate and not a comment.
+  local budget peak reserved=10
+  budget="${DB_MAX_CONNECTIONS:-87}"
+  peak="$(jq -r '
+    ([.services[] | (.db.pool_size + .db.max_overflow) * .desired_count * 2] | add)
+    + ([.services[] | select(.migrations.enabled)] | length)
+  ' "$file")"
+  if [ "$peak" -gt $((budget - reserved)) ]; then
+    fail "connection budget: peak ${peak} against ~${budget} on db.t3.micro (${reserved} reserved for superuser and maintenance).
+       Peak = (pool_size + max_overflow) x desired_count x 2 for the 200% rollout window, plus one per migration task.
+       Lower pool_size, or move to a larger instance class."
+  fi
+
   local dupes
   dupes="$(jq -r '[.services[].alb_listener_port] | group_by(.) | map(select(length>1)) | length' "$file")"
   [ "$dupes" = "0" ] || fail "two services share an alb_listener_port — the second listener would fail to create"
@@ -131,6 +165,10 @@ self_test() {
   check_rejects "API port exposed on ALB"    '.services[0].alb_listener_port = .services[0].containers.api.port'
   check_rejects "uppercase service key"      '.services[0].key = "FinSight"'
   check_rejects "empty services array"       '.services = []'
+  check_rejects "missing migrations block"   'del(.services[0].migrations)'
+  check_rejects "missing db pool block"      'del(.services[0].db)'
+  check_rejects "empty migration command"    '.services[0].migrations.command = []'
+  check_rejects "pool exceeds db.t3.micro"   '.services[0].db.pool_size = 40'
 
   echo
   echo "And it must ACCEPT the real manifest:"

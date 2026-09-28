@@ -192,6 +192,15 @@ module "iam" {
   ecs_service_arns    = local.ecs_service_arns
   ecs_cluster_arn     = local.cluster_arn
 
+  # Constructed, not referenced — same technique and same reason as
+  # ecs_service_arns above (ADR 0007). A task definition ARN carries a revision
+  # suffix that changes on every register, so the policy is scoped to the
+  # FAMILY with a wildcard revision instead.
+  migration_task_definition_arns = [
+    for key in keys(local.services) :
+    "arn:${local.partition}:ecs:${var.aws_region}:${local.account_id}:task-definition/${local.name_prefix}-${key}-migrate:*"
+  ]
+
   secret_arns = concat(
     module.rds.all_secret_arns,
     [for s in aws_secretsmanager_secret.anthropic : s.arn],
@@ -253,6 +262,11 @@ module "service" {
   public_url        = module.alb.service_urls[each.key]
   extra_environment = each.value.env
 
+  db_pool_size            = each.value.db.pool_size
+  db_max_overflow         = each.value.db.max_overflow
+  db_pool_recycle_seconds = each.value.db.pool_recycle_seconds
+  db_pool_timeout_seconds = each.value.db.pool_timeout_seconds
+
   task_cpu           = each.value.task_cpu
   task_memory        = each.value.task_memory
   desired_count      = each.value.desired_count
@@ -262,6 +276,31 @@ module "service" {
   tags = local.common_tags
 
   depends_on = [aws_ecs_cluster_capacity_providers.this]
+}
+
+# Migration task definitions, one per service that has them enabled.
+#
+# Registered for every service regardless of migrations.enabled: the task
+# definition costs nothing until something calls RunTask, and having it
+# present means turning migrations on is a manifest edit rather than a
+# Terraform change. The PIPELINE decides whether to run it.
+module "migrations" {
+  source   = "./modules/migrations"
+  for_each = local.services
+
+  name_prefix = local.name_prefix
+  service_key = each.key
+  aws_region  = var.aws_region
+
+  execution_role_arn = module.iam.ecs_task_execution_role_arn
+  task_role_arn      = module.iam.ecs_task_role_arn
+
+  api_image_repository    = module.ecr.repository_urls["${var.project}/${each.key}-api"]
+  database_url_secret_arn = module.rds.database_url_secret_arns[each.key]
+  migration_command       = each.value.migrations.command
+
+  log_retention_days = var.log_retention_days
+  tags               = local.common_tags
 }
 
 module "observability" {

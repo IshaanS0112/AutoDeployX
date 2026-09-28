@@ -63,3 +63,32 @@ variable "assign_public_ip" {
   type        = bool
   default     = true
 }
+
+# --- Connection pool -------------------------------------------------------
+# Values come from the db{} block in services/services.json, whose arithmetic
+# scripts/validate-manifest.sh gates against the instance class's connection
+# ceiling.
+
+variable "db_pool_size" {
+  description = "Persistent connections per task. Peak usage is (pool_size + max_overflow) x desired_count x 2, because a rolling deploy runs at 200%."
+  type        = number
+  default     = 5
+}
+
+variable "db_max_overflow" {
+  description = "Extra connections a task may open above pool_size under burst, returned afterwards."
+  type        = number
+  default     = 2
+}
+
+variable "db_pool_recycle_seconds" {
+  description = "Recycle a pooled connection after this long. Must be BELOW the server's idle timeout, or the pool hands out sockets RDS has already closed and the failure lands on the next request to borrow one."
+  type        = number
+  default     = 1800
+}
+
+variable "db_pool_timeout_seconds" {
+  description = "How long a request waits for a free connection before failing. Short on purpose: a request queueing 30s for a connection has already failed from the user's point of view, and holding it just converts an error into a timeout."
+  type        = number
+  default     = 10
+}

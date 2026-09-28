@@ -40,3 +40,9 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "migration_task_definition_arns" {
+  description = "Family ARNs (with :* for the revision) of the one-off migration task definitions the pipeline may RunTask."
+  type        = list(string)
+  default     = []
+}

@@ -240,3 +240,38 @@ warn contains msg if {
 	not lb.drop_invalid_header_fields
 	msg := sprintf("aws_lb.%s: drop_invalid_header_fields is off. It is free and it closes the request-smuggling class of bug.", [name])
 }
+
+
+# --- Backend invariants ----------------------------------------------------
+
+# A migration task must not hold a connection pool. It runs during the rollout
+# window, when both the old and new task sets are connected and free
+# connections are scarcest — a pool here reserves connections the running
+# service needs to stay up.
+deny contains msg if {
+	some name
+	td := input.resource.aws_ecs_task_definition[name][_]
+	is_string(td.container_definitions)
+	contains(td.container_definitions, "migrate")
+	regex.match(`"DB_POOL_SIZE"\s*,?\s*value\s*=\s*"([2-9]|[1-9][0-9]+)"`, td.container_definitions)
+	msg := sprintf("aws_ecs_task_definition.%s: the migration task sets DB_POOL_SIZE above 1. It runs during the 200%% rollout window and would reserve connections the live service needs.", [name])
+}
+
+# A container the ALB routes to must be able to outlive the load balancer's
+# drain. Below it, ECS sends SIGKILL while the ALB is still draining into the
+# container, and the client sees a connection reset on a successful deploy.
+warn contains msg if {
+	some name
+	td := input.resource.aws_ecs_task_definition[name][_]
+	is_string(td.container_definitions)
+	contains(td.container_definitions, "\"name\": \"api\"")
+	msg := sprintf("aws_ecs_task_definition.%s: check that the api container's stopTimeout still exceeds the ALB deregistration_delay (30s). See ADR 0017.", [name])
+}
+
+# The migration task definition must exist for every service, or turning
+# migrations on in the manifest silently does nothing.
+deny contains msg if {
+	input.module.service
+	not input.module.migrations
+	msg := "the root module declares service task definitions but no migrations module: enabling migrations in services.json would then have nothing to run."
+}

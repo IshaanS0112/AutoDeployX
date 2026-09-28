@@ -122,6 +122,25 @@ deploy: ## Deploy SERVICE at TAG (TAG=<git sha>)
 	@test -n "$(TAG)" || { echo "TAG is required: make deploy SERVICE=$(SERVICE) TAG=<git sha>"; exit 1; }
 	SERVICE_KEY=$(SERVICE) IMAGE_TAG=$(TAG) CLUSTER=autodeployx-$(ENV) AWS_REGION=$(REGION) ./scripts/deploy.sh
 
+.PHONY: migrate
+migrate: ## Run SERVICE's schema migration at TAG, before a deploy
+	@test "$(SERVICE)" != "all" || { echo "Pick one: make migrate SERVICE=strategysphere TAG=a3f9c21b"; exit 1; }
+	@test -n "$(TAG)" || { echo "TAG is required: make migrate SERVICE=$(SERVICE) TAG=<git sha>"; exit 1; }
+	SERVICE_KEY=$(SERVICE) IMAGE_TAG=$(TAG) CLUSTER=autodeployx-$(ENV) AWS_REGION=$(REGION) ./scripts/migrate.sh
+
+.PHONY: db
+db: ## psql against the deployed database via ECS Exec (SERVICE=finsight [SQL="..."])
+	@test "$(SERVICE)" != "all" || { echo "Pick one: make db SERVICE=finsight"; exit 1; }
+	CLUSTER=autodeployx-$(ENV) AWS_REGION=$(REGION) ./scripts/db-console.sh $(SERVICE) $(SQL)
+
+.PHONY: snapshot
+snapshot: ## Take a manual RDS snapshot before a risky migration
+	CLUSTER=autodeployx-$(ENV) AWS_REGION=$(REGION) ./scripts/db-snapshot.sh create
+
+.PHONY: restore-drill
+restore-drill: ## Prove the snapshot restores — to a NEW instance, not production
+	CLUSTER=autodeployx-$(ENV) AWS_REGION=$(REGION) ./scripts/db-snapshot.sh restore-drill
+
 .PHONY: smoke
 smoke: ## Smoke-test a live URL (URL=http://... [SHA=<git sha>])
 	@test -n "$(URL)" || { echo "URL is required: make smoke URL=http://..."; exit 1; }

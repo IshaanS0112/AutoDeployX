@@ -27,6 +27,32 @@ locals {
     ],
   )
 
+  # --- Connection pool ----------------------------------------------------
+  # db.t3.micro allows ~87 connections. Each task holds up to
+  # pool_size + max_overflow, and a rolling deploy runs at 200% — so the peak
+  # is double the steady-state count, plus one for a migration task.
+  #
+  # The failure mode when this is wrong is nasty precisely because the deploy
+  # succeeds: ECS reports COMPLETED, the health check passes (it uses one
+  # connection), and then real traffic exhausts the pool and every request
+  # after that gets "FATAL: remaining connection slots are reserved".
+  #
+  # scripts/validate-manifest.sh gates the arithmetic so this cannot be
+  # miscounted in the manifest.
+  #
+  # pool_recycle matters as much as the size: RDS closes idle connections and
+  # a pooled socket that the server has already dropped fails the NEXT request
+  # to borrow it, not the one that idled. Recycling under that window turns an
+  # intermittent error into no error.
+  db_environment = [
+    { name = "DB_POOL_SIZE", value = tostring(var.db_pool_size) },
+    { name = "DB_MAX_OVERFLOW", value = tostring(var.db_max_overflow) },
+    { name = "DB_POOL_RECYCLE", value = tostring(var.db_pool_recycle_seconds) },
+    { name = "DB_POOL_TIMEOUT", value = tostring(var.db_pool_timeout_seconds) },
+    # Fail fast rather than hanging a worker on an unreachable database.
+    { name = "DB_CONNECT_TIMEOUT", value = "5" },
+  ]
+
   api_environment = concat(
     [
       { name = "GIT_SHA", value = var.image_tag },
@@ -37,6 +63,7 @@ locals {
       # CORS error rather than as a silent success.
       { name = "CORS_ORIGINS", value = var.public_url },
     ],
+    local.db_environment,
     [for k, v in var.extra_environment : { name = k, value = v }],
   )
 }
@@ -104,7 +131,22 @@ resource "aws_ecs_task_definition" "this" {
       # Prevents a runaway container from starving nginx of the task's memory.
       memoryReservation = floor(var.task_memory * 0.6)
 
-      stopTimeout = 20 # give uvicorn time to finish in-flight requests
+      # --- Graceful shutdown, and why these three numbers are related -----
+      #
+      # On a rollout ECS sends SIGTERM, waits stopTimeout, then SIGKILL.
+      # Meanwhile the ALB stops sending new requests and waits
+      # deregistration_delay (30s) for in-flight ones to finish.
+      #
+      # stopTimeout MUST exceed the longest in-flight request or SIGKILL cuts
+      # a response mid-write, which the client sees as a connection reset on a
+      # deploy that reported success. nginx's proxy_read_timeout is 25s, so
+      # nothing upstream can legitimately run longer than that — 30s here
+      # gives a 5s margin and still lands inside the ALB's 30s drain.
+      #
+      # The ordering that matters: ALB stops routing -> in-flight drain ->
+      # uvicorn exits -> ECS reaps. Set stopTimeout below the drain window and
+      # the container dies while the ALB is still draining into it.
+      stopTimeout = 30
     },
     {
       name      = "web"
@@ -137,7 +179,10 @@ resource "aws_ecs_task_definition" "this" {
         }
       }
 
-      stopTimeout = 20
+      # nginx drains after the API does, so it can keep answering until the
+      # last proxied request completes. Shorter than the api container's, on
+      # purpose: nginx has nothing of its own to finish.
+      stopTimeout = 25
     },
   ])
 

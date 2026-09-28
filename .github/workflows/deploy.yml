@@ -369,13 +369,73 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------
+  # Schema migrations. Between build and deploy, deliberately.
+  #
+  # BEFORE the rollout, because a new task that boots against an unmigrated
+  # schema fails its health check, and the circuit breaker then rolls back a
+  # deploy whose code was fine.
+  #
+  # As a SEPARATE one-off task, not a container in the service task, because a
+  # container in the service task runs once per task — so two or three times
+  # concurrently during a 200% rolling deploy, against one database.
+  #
+  # If this job fails, `deploy` never runs and the previous revision keeps
+  # serving. That is the correct outcome: old code and old schema still match.
+  # ---------------------------------------------------------------------
+  migrate:
+    name: Migrate ${{ matrix.key }}
+    needs: [plan, build]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    strategy:
+      fail-fast: true      # a failed migration must not race a second service
+      max-parallel: 1      # both services share one RDS instance
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-migrate-${{ matrix.key }}-${{ github.run_id }}
+
+      - id: migrate
+        name: Run migrations for ${{ matrix.key }} @ ${{ needs.plan.outputs.short_sha }}
+        env:
+          SERVICE_KEY: ${{ matrix.key }}
+          IMAGE_TAG: ${{ needs.plan.outputs.short_sha }}
+          CLUSTER: ${{ vars.ECS_CLUSTER }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+        run: ./scripts/migrate.sh
+
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.key }} migrations"
+            echo ""
+            echo "- result: \`${{ steps.migrate.outputs.result }}\`"
+            echo "- image:  \`${{ needs.plan.outputs.short_sha }}\`"
+            if [ "${{ steps.migrate.outputs.result }}" = "skipped" ]; then
+              echo ""
+              echo "> This service still relies on \`create_all()\` at startup."
+              echo "> \`create_all\` only ADDS tables — it will not alter a column,"
+              echo "> so the first non-additive schema change deploys silently and"
+              echo "> fails at runtime. See \`docs/adr/0016\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------
   # Deploy. Gated on the `production` GitHub environment, which is also what
   # the IAM trust policy names — so protection rules configured there are a
   # real control, not just a UI badge.
   # ---------------------------------------------------------------------
   deploy:
     name: Deploy ${{ matrix.key }}
-    needs: [plan, build]
+    needs: [plan, build, migrate]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:

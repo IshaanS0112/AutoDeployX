@@ -27,3 +27,5 @@ decision with no cost is not a decision, it is a preference.
 | [0013](0013-policy-as-code-with-project-specific-rules.md) | Policy as code, with rules about this project | Accepted |
 | [0014](0014-keyless-signing-and-sbom.md) | Keyless image signing and SBOM attestation | Accepted |
 | [0015](0015-expensive-options-as-gated-switches.md) | Build the expensive options, default them off | Accepted |
+| [0016](0016-migrations-as-a-separate-pre-rollout-task.md) | Schema migrations as a separate task, before the rollout | Accepted |
+| [0017](0017-connection-budget-and-graceful-shutdown.md) | Size the connection pool against the instance, and drain in order | Accepted |

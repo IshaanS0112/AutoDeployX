@@ -65,6 +65,14 @@ serving traffic — and it is what the pipeline's smoke test asserts on.
 | **Multi-environment** | One tfvars file and one state key per environment. `dev` gets a wider OIDC trust policy and its own role, because a looser boundary must not be the same boundary |
 | **TLS, on a switch** | Set a domain and a zone: ACM with DNS validation, `:443`, host-header routing per service, `:80` → 301. Off by default because the prerequisite is a domain |
 | **Cost control** | Budget alarms applied *before* any billable resource, plus AWS Cost Anomaly Detection. Fargate Spot, one-command teardown, and `make cost` to price a config before applying it |
+| **Schema migrations, gated** | A separate one-off ECS task from the *same image* being deployed, run **between build and deploy**. Not a container in the service task — that runs once per *task*, so two or three times concurrently during a 200% rollout. If it fails, `deploy` never runs and old code keeps meeting old schema ([ADR 0016](docs/adr/0016-migrations-as-a-separate-pre-rollout-task.md)) |
+| **A connection budget that is a gate** | `db.t3.micro` allows ~87 connections; a rolling deploy runs at 200%, so peak is **double** steady state. `make lint` fails if `Σ (pool_size + max_overflow) × desired_count × 2` exceeds it. Exhausting it does not fail the deploy — it fails the first real request *after* ECS reports COMPLETED ([ADR 0017](docs/adr/0017-connection-budget-and-graceful-shutdown.md)) |
+| **Shutdown that drains in order** | `proxy_read_timeout` 25s < `web` stopTimeout 25s < `api` stopTimeout 30s, inside the ALB's 30s `deregistration_delay`. Get it backwards and SIGKILL lands while the ALB is still draining into the container — a connection reset on a green deploy |
+| **Correlation IDs end to end** | nginx mints `$request_id` (or honours an inbound one), logs it as `correlation_id`, forwards it upstream and returns it. Paste it into saved query `04-trace-one-request` and get every line both containers wrote |
+| **Eight saved Logs Insights queries** | Defined in Terraform, so they exist *before* the incident: p95 per path, pool-exhaustion errors, availability derived independently of the ALB metrics, and what happened during a deploy window |
+| **Load shedding** | nginx `limit_req` on `/api/` at 20 r/s per IP, burst 40, returning 429. Static assets untouched — a page load legitimately fetches a dozen files at once |
+| **Audited database access** | `make db SERVICE=finsight` runs psql through ECS Exec on a live task: works with private subnets and no bastion, logs the session to SSM against an IAM principal, and the credential never reaches your shell |
+| **A restore drill, not just backups** | `make snapshot` before a risky migration; `make restore-drill` restores to a *new* instance to prove the snapshot is real. A backup nobody has restored is a hypothesis |
 | **Expensive options, off by default** | NAT gateway, private subnets, VPC endpoints, WAF, flow logs, ALB access logs, multi-AZ RDS, Performance Insights, enhanced monitoring — all built, all gated, each naming its price. Default apply is unchanged at ~$0.033/hour; everything on is ~$254/month, and `make cost` prints both |
 
 ---
@@ -190,6 +198,9 @@ scripts/
   seed-images.sh        first push, so the services come up without a pipeline run
   deploy.sh             register task def, update service, poll rolloutState
   smoke-test.sh         verify the LIVE url, including that the SHA matches
+  migrate.sh            RunTask the migration, stream its logs, gate the deploy
+  db-console.sh         psql on a live task via ECS Exec — audited, no bastion
+  db-snapshot.sh        manual snapshot, and a restore DRILL that proves it
   validate-manifest.sh  services.json schema gate — with a --self-test
   policy-check.sh       conftest + checkov — with a --self-test
   load-test.sh          k6 against a live URL, appends the result to docs/
@@ -197,8 +208,12 @@ scripts/
   measure-image-size.sh baseline vs optimised, measured not estimated
   teardown.sh           terraform destroy, with guardrails
   local-up.sh           run a service locally with the pipeline's images
+  migrations/           one-off pre-rollout schema migration task
+policy/
+  autodeployx.rego      this project's rules about ITSELF, run with conftest
 docs/
-  adr/                  14 architecture decision records
+  adr/                  17 architecture decision records
+  backend-operations.md connection budget, drain order, migrations, correlation ids
   architecture.md       decisions and their defences
   runbook.md            "the deploy failed, what do I do"
   cost-breakdown.md     honest monthly accounting
@@ -284,7 +299,9 @@ the first module applied. Full accounting:
 | **`desired_count = 1`** | No redundancy. A Spot reclaim is a brief outage. One variable, and it doubles the compute line |
 | **Load test written, not run against a deployment** | `load/smoke.js` and `scripts/load-test.sh` exist with real thresholds; `docs/load-test-report.md` is generated from actual runs and is **empty until one happens**. No throughput claim is made until there is a row in it |
 | **Public subnets, public RDS endpoint** | Cost decision, SG-restricted, and now enforced — a policy rule fails the build if 5432 is ever opened to `0.0.0.0/0`. Private subnets + NAT is the production-correct pattern at ~$32/month ([ADR 0008](docs/adr/0008-no-nat-gateway.md)) |
-| **No migrations in FinSight** | It uses `create_all` on startup. StrategySphere has since adopted Alembic, including a migration round-trip in its own CI. Alembic in both is the right answer the first time a column changes shape |
+| **FinSight still has no migrations** | The pipeline stage is built; `migrations.enabled` is `false` for FinSight because that repo still calls `create_all()`, which only ever **adds** tables — it will not alter a column, so the first non-additive change deploys silently and fails at runtime. Every deploy prints that warning rather than pretending the stage ran. StrategySphere is `true` and already round-trips its migrations in its own CI |
+| **Migrate-then-deploy means new schema meets old code** | For the four to six minutes of a rollout. Fine for additive changes, fatal for destructive ones — which is why [backend-operations.md](docs/backend-operations.md) documents expand-migrate-contract as three deploys, not one. The pipeline makes one deploy easy; it does not make the other two unnecessary |
+| **Pool sizing is derived, not observed** | The connection budget is arithmetic against `db.t3.micro`'s ~87 limit, and the 87 is a hardcoded constant — override with `DB_MAX_CONNECTIONS` on a different instance class. `load/smoke.js` has a `soak` profile precisely because a pool leak is invisible in a two-minute ramp, and it has not been run against a live deployment |
 | **Signature verification is pipeline-side** | Images are signed and verified before deploy, but nothing stops someone with ECR write access and `ecs:UpdateService` deploying an unsigned image out of band. That needs an admission controller, which ECS does not have ([ADR 0014](docs/adr/0014-keyless-signing-and-sbom.md)) |
 | **Policy rules read HCL, not a plan** | So a value arriving through a variable at apply time is invisible to them. Plan-based policy would catch it and needs credentials ([ADR 0013](docs/adr/0013-policy-as-code-with-project-specific-rules.md)) |
 | **Lint gate off for one service** | StrategySphere had no ruff config and its CI never linted. `patches/strategysphere-lint-parity.patch` fixes it; until applied, the manifest records the gate as off rather than failing every deploy on a standard that repo never adopted |

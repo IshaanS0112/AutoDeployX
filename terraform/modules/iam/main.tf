@@ -158,6 +158,41 @@ data "aws_iam_policy_document" "github_deploy" {
     }
   }
 
+  # --- Migrations ---------------------------------------------------------
+  # ecs:RunTask DOES support resource-level permissions, unlike
+  # RegisterTaskDefinition — so this one is scoped properly: the pipeline may
+  # start the migration task definitions for this project's services, in this
+  # cluster, and nothing else.
+  #
+  # Without the cluster condition, a task-definition-scoped RunTask would still
+  # let the holder start that task in any cluster in the account.
+  statement {
+    sid       = "RunMigrationTasksOnly"
+    effect    = "Allow"
+    actions   = ["ecs:RunTask"]
+    resources = var.migration_task_definition_arns
+
+    condition {
+      test     = "ArnEquals"
+      variable = "ecs:cluster"
+      values   = [var.ecs_cluster_arn]
+    }
+  }
+
+  statement {
+    sid    = "StopRunawayMigrationTask"
+    effect = "Allow"
+    # A migration that hangs holds a lock on the schema. The pipeline needs to
+    # be able to stop it on timeout, or the next deploy blocks behind it.
+    actions   = ["ecs:StopTask"]
+    resources = ["*"]
+    condition {
+      test     = "ArnEquals"
+      variable = "ecs:cluster"
+      values   = [var.ecs_cluster_arn]
+    }
+  }
+
   # --- PassRole ----------------------------------------------------------
   statement {
     sid     = "PassTaskRolesToECSOnly"

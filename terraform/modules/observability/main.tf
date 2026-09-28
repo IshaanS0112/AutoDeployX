@@ -444,3 +444,136 @@ resource "aws_cloudwatch_metric_alarm" "slo_burn" {
     Window  = each.value.window
   })
 }
+
+# ---------------------------------------------------------------------------
+# Saved CloudWatch Logs Insights queries.
+#
+# These cost nothing to store and are the difference between "I have logs" and
+# "I can answer a question at 2am". Each one is a question somebody actually
+# asks during an incident, written down before the incident rather than
+# reconstructed from memory during it.
+#
+# They run against nginx's JSON access log, which is why that log is JSON.
+# ---------------------------------------------------------------------------
+
+locals {
+  service_log_groups = [for key in keys(var.services) : "/ecs/${var.name_prefix}/${key}"]
+}
+
+resource "aws_cloudwatch_query_definition" "slowest_requests" {
+  name            = "${var.name_prefix}/01-slowest-requests"
+  log_group_names = local.service_log_groups
+
+  query_string = <<-QUERY
+    fields @timestamp, correlation_id, method, path, status, request_time, upstream_time
+    | filter ispresent(request_time)
+    | sort request_time desc
+    | limit 50
+  QUERY
+}
+
+resource "aws_cloudwatch_query_definition" "p95_latency_by_path" {
+  name            = "${var.name_prefix}/02-latency-percentiles-by-path"
+  log_group_names = local.service_log_groups
+
+  # Where the time actually goes. A p95 on the whole service is one number; a
+  # p95 per path tells you which endpoint to look at.
+  query_string = <<-QUERY
+    fields path, request_time
+    | filter ispresent(request_time)
+    | stats count(*) as requests,
+            avg(request_time) as avg,
+            pct(request_time, 50) as p50,
+            pct(request_time, 95) as p95,
+            pct(request_time, 99) as p99
+            by path
+    | sort p95 desc
+    | limit 25
+  QUERY
+}
+
+resource "aws_cloudwatch_query_definition" "errors_with_correlation_id" {
+  name            = "${var.name_prefix}/03-errors-with-correlation-id"
+  log_group_names = local.service_log_groups
+
+  query_string = <<-QUERY
+    fields @timestamp, correlation_id, method, path, status, upstream_status, request_time
+    | filter status >= 500
+    | sort @timestamp desc
+    | limit 100
+  QUERY
+}
+
+resource "aws_cloudwatch_query_definition" "trace_one_request" {
+  name            = "${var.name_prefix}/04-trace-one-request"
+  log_group_names = local.service_log_groups
+
+  # The payoff of the correlation id. Paste an X-Request-ID from a bug report
+  # and get every line both containers wrote for it, in order.
+  query_string = <<-QUERY
+    fields @timestamp, @logStream, @message
+    | filter @message like /PASTE_CORRELATION_ID_HERE/
+    | sort @timestamp asc
+    | limit 200
+  QUERY
+}
+
+resource "aws_cloudwatch_query_definition" "availability_slo" {
+  name            = "${var.name_prefix}/05-availability-against-slo"
+  log_group_names = local.service_log_groups
+
+  # The same number the burn-rate alarms compute from ALB metrics, derived
+  # independently from the access log. When the two disagree, the difference is
+  # requests the ALB answered without reaching a target — which is a different
+  # fault with a different fix.
+  query_string = <<-QUERY
+    fields status
+    | filter ispresent(status)
+    | stats count(*) as total,
+            sum(status >= 500) as errors,
+            (1 - (sum(status >= 500) / count(*))) * 100 as availability_pct
+  QUERY
+}
+
+resource "aws_cloudwatch_query_definition" "connection_pool_exhaustion" {
+  name            = "${var.name_prefix}/06-database-connection-errors"
+  log_group_names = local.service_log_groups
+
+  # The specific failure the manifest's connection budget exists to prevent.
+  # It presents as a healthy deploy followed by 500s under load, so it is worth
+  # being able to confirm or rule out in one query.
+  query_string = <<-QUERY
+    fields @timestamp, @logStream, @message
+    | filter @message like /remaining connection slots|QueuePool limit|too many clients|OperationalError/
+    | sort @timestamp desc
+    | limit 100
+  QUERY
+}
+
+resource "aws_cloudwatch_query_definition" "rate_limited" {
+  name            = "${var.name_prefix}/07-rate-limited-clients"
+  log_group_names = local.service_log_groups
+
+  query_string = <<-QUERY
+    fields remote_addr, path
+    | filter status = 429
+    | stats count(*) as shed by remote_addr
+    | sort shed desc
+    | limit 25
+  QUERY
+}
+
+resource "aws_cloudwatch_query_definition" "deploy_window" {
+  name            = "${var.name_prefix}/08-what-happened-during-the-deploy"
+  log_group_names = local.service_log_groups
+
+  # Run this with the time range set to the deploy window. Two commits serving
+  # at once is normal during a rollout; it is NOT normal afterwards, and this
+  # is how you tell which one you are looking at.
+  query_string = <<-QUERY
+    fields @timestamp, @logStream, status, path, request_time
+    | filter status >= 400
+    | stats count(*) as errors by bin(1m), status
+    | sort @timestamp asc
+  QUERY
+}
