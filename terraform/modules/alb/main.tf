@@ -1,17 +1,4 @@
 # One Application Load Balancer fronting every service.
-#
-# Routing is per-LISTENER-PORT, not per-path: :80 -> FinSight, :8080 ->
-# StrategySphere. Both are single-page apps that assume they are served from
-# the root of their origin, and an ALB can redirect but cannot rewrite a path
-# prefix — so path-based routing would mean rebuilding each frontend with a
-# Vite `base` and re-pointing every asset URL. Host-based routing
-# (finsight.example.com) is the correct answer and needs a domain; that is the
-# documented V2 step, and the only thing standing between here and it is a
-# Route 53 hosted zone plus an ACM certificate.
-#
-# Extra listeners are free. ALB pricing is per load-balancer-hour plus LCUs, so
-# running two services behind one ALB costs the same as running one — which is
-# why there is one ALB and not two.
 
 locals {
   tls_enabled = var.domain_name != "" && var.route53_zone_id != ""
@@ -32,8 +19,7 @@ resource "aws_lb" "this" {
   security_groups    = [var.security_group_id]
   subnets            = var.subnet_ids
 
-  # 30s: longer than any request these APIs make (the LLM narration call is
-  # capped at 30s in app config but runs in-request), short enough that a hung
+  # 30s: longer than any request these APIs make, short enough that a hung
   # upstream frees the connection instead of accumulating.
   idle_timeout = 30
 
@@ -60,9 +46,7 @@ resource "aws_lb_target_group" "this" {
   for_each = var.services
 
   # ALB target group names are capped at 32 characters and
-  # "autodeployx-production-strategysphere" is 37. Truncating from the right
-  # would collide across services if two shared a 32-char prefix; hashing the
-  # full name into the suffix keeps it unique and stable across applies.
+  # "autodeployx-production-strategysphere" is 37.
   name        = "${substr("${var.name_prefix}-${each.key}", 0, 24)}-${substr(md5("${var.name_prefix}-${each.key}"), 0, 6)}"
   port        = var.target_port
   protocol    = "HTTP"
@@ -71,10 +55,7 @@ resource "aws_lb_target_group" "this" {
 
   health_check {
     enabled = true
-    # /api/health, not /. Hitting nginx's static root proves only that nginx is
-    # up; this path goes through the proxy to uvicorn to the database. A task
-    # whose database connection is gone is not healthy, and this is what makes
-    # ECS notice.
+    # /api/health, not /.
     path                = each.value.health_path
     protocol            = "HTTP"
     matcher             = "200"
@@ -84,9 +65,7 @@ resource "aws_lb_target_group" "this" {
     unhealthy_threshold = 3 # 3 × 15s = removed ~45s after it stops
   }
 
-  # 30s instead of the 300s default. This is the drain time before a stopping
-  # task's target is fully deregistered; 300s makes every deploy and every
-  # teardown five minutes slower for no benefit at this request volume.
+  # 30s instead of the 300s default.
   deregistration_delay = 30
 
   # Sticky sessions deliberately off. Both APIs are stateless; enabling
@@ -98,22 +77,11 @@ resource "aws_lb_target_group" "this" {
 
   tags = merge(var.tags, { Name = "${var.name_prefix}-${each.key}", Service = each.key })
 
-  # No create_before_destroy here, deliberately. It is the usual advice for a
-  # target group, because a listener forwards to one and it cannot be deleted
-  # while that reference exists — but create_before_destroy with an explicit
-  # `name` fails on replacement anyway, since the new one would need the same
-  # name as the one still standing. The alternatives are `name_prefix` (capped
-  # at 6 characters, so the names stop being readable) or accepting a brief
-  # outage on replacement.
-  #
-  # Nothing in this project's lifecycle replaces a target group: only a change
-  # to port, protocol, vpc_id or target_type does, and all four are fixed.
-  # Readable names win. If that ever stops being true, switch to name_prefix.
+  # No create_before_destroy here, deliberately.
 }
 
-# --- Plain-HTTP mode: one listener per service, routed by port -------------
-# Created only when there is no domain. With a certificate, host-based routing
-# on :443 replaces all of this.
+# Plain-HTTP mode: one listener per service, routed by port. Created only
+# when there is no domain; with a certificate, host-based routing replaces it.
 resource "aws_lb_listener" "this" {
   for_each = local.tls_enabled ? {} : var.services
 
@@ -129,14 +97,7 @@ resource "aws_lb_listener" "this" {
   tags = merge(var.tags, { Service = each.key })
 }
 
-# ---------------------------------------------------------------------------
-# TLS. Inert unless var.domain_name is set.
-#
-# This is the documented V2 step from the comment at the top of this file, now
-# built. It stays optional because the prerequisite is a domain you control,
-# not any of the work below — a reader without one gets exactly the previous
-# behaviour, and a reader with one gets HTTPS by setting two variables.
-# ---------------------------------------------------------------------------
+# TLS.
 
 resource "aws_acm_certificate" "this" {
   count = local.tls_enabled ? 1 : 0
@@ -149,9 +110,8 @@ resource "aws_acm_certificate" "this" {
     if key != local.primary_service_key
   ]
 
-  # The certificate is referenced by the listener, so it cannot be destroyed
-  # while the listener stands. Creating the replacement first is what makes a
-  # renewal or a domain change a non-event instead of an outage.
+  # The certificate is referenced by the listener, so it cannot be destroyed while
+  # the listener stands.
   lifecycle {
     create_before_destroy = true
   }
@@ -187,10 +147,7 @@ resource "aws_acm_certificate_validation" "this" {
   validation_record_fqdns = [for r in aws_route53_record.cert_validation : r.fqdn]
 }
 
-# :443 — the real listener. Its DEFAULT action is a 404, not a forward: an
-# unmatched Host header is a request for a service this ALB does not run, and
-# silently handing it to whichever service happens to be first would make a
-# typo look like a working deployment.
+# :443 — the real listener.
 resource "aws_lb_listener" "https" {
   count = local.tls_enabled ? 1 : 0
 
@@ -262,9 +219,7 @@ resource "aws_route53_record" "service" {
   name    = local.service_fqdns[each.key]
   type    = "A"
 
-  # An ALIAS, not a CNAME. The ALB's address changes without notice, ALIAS
-  # resolves it at query time, and it is not billed per query like a CNAME
-  # lookup into another record would be.
+  # An ALIAS, not a CNAME.
   alias {
     name                   = aws_lb.this.dns_name
     zone_id                = aws_lb.this.zone_id
@@ -272,9 +227,7 @@ resource "aws_route53_record" "service" {
   }
 }
 
-# ---------------------------------------------------------------------------
 # WAF. Off by default — see var.enable_waf for what it costs and why.
-# ---------------------------------------------------------------------------
 
 resource "aws_wafv2_web_acl" "this" {
   count = var.enable_waf ? 1 : 0
@@ -315,10 +268,8 @@ resource "aws_wafv2_web_acl" "this" {
     name     = "aws-common"
     priority = 1
 
-    # `none {}` means: let the managed group's own actions apply. The
-    # alternative, `count {}`, turns the whole group into logging only — which
-    # is the right way to roll a new rule set out, and the wrong thing to leave
-    # in place while believing you are protected.
+    # `none {}` lets the managed group's own actions apply. `count {}` would
+    # make it logging-only while looking like protection.
     override_action {
       none {}
     }
@@ -328,9 +279,7 @@ resource "aws_wafv2_web_acl" "this" {
         vendor_name = "AWS"
         name        = "AWSManagedRulesCommonRuleSet"
 
-        # SizeRestrictions_BODY blocks bodies over 8KB. Both APIs accept
-        # multi-year financial statements as JSON, which exceed that routinely,
-        # so this rule would reject legitimate traffic on day one.
+        # SizeRestrictions_BODY blocks bodies over 8KB.
         rule_action_override {
           name = "SizeRestrictions_BODY"
           action_to_use {
@@ -378,13 +327,7 @@ resource "aws_wafv2_web_acl" "this" {
   tags = var.tags
 }
 
-# A WAF with no logging tells you it blocked something and never what. The
-# rate-limit rule in particular is the one you will want to see samples from,
-# because the first thing it blocks is usually a load test or a health checker.
-#
-# The log group name MUST start with `aws-waf-logs-`. WAF silently refuses to
-# deliver to a group named anything else, which presents as "logging is
-# configured and no logs appear".
+# A WAF with no logging tells you it blocked something and never what.
 resource "aws_cloudwatch_log_group" "waf" {
   count = var.enable_waf ? 1 : 0
 
@@ -421,9 +364,7 @@ resource "aws_wafv2_web_acl_association" "this" {
   web_acl_arn  = aws_wafv2_web_acl.this[0].arn
 }
 
-# ---------------------------------------------------------------------------
 # ALB access logs. Off by default — nginx's JSON log already covers most of it.
-# ---------------------------------------------------------------------------
 
 data "aws_elb_service_account" "current" {
   count = var.enable_access_logs ? 1 : 0
@@ -455,9 +396,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "access_logs" {
 
   rule {
     apply_server_side_encryption_by_default {
-      # AES256, not KMS. The ALB log delivery service cannot write to a bucket
-      # encrypted with a customer-managed key without a key policy granting it,
-      # and a $1/month key to encrypt access logs is not a trade worth making.
+      # AES256, not KMS.
       sse_algorithm = "AES256"
     }
   }
@@ -483,9 +422,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "access_logs" {
 data "aws_iam_policy_document" "access_logs" {
   count = var.enable_access_logs ? 1 : 0
 
-  # The ALB log delivery principal differs by region age: older regions use a
-  # per-region account id, newer ones use the logdelivery service principal.
-  # Granting both is what makes this work in ap-south-1 and everywhere else.
+  # The log delivery principal differs by region age: older regions use a
+  # per-region account id, newer ones the logdelivery service principal.
   statement {
     principals {
       type        = "AWS"

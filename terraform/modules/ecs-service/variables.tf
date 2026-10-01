@@ -64,10 +64,8 @@ variable "assign_public_ip" {
   default     = true
 }
 
-# --- Connection pool -------------------------------------------------------
-# Values come from the db{} block in services/services.json, whose arithmetic
-# scripts/validate-manifest.sh gates against the instance class's connection
-# ceiling.
+# --- Connection pool ------------------------------------------------------- Values
+# come from the db{} block in services/services.json, whose
 
 variable "db_pool_size" {
   description = "Persistent connections per task. Peak usage is (pool_size + max_overflow) x desired_count x 2, because a rolling deploy runs at 200%."

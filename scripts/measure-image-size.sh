@@ -1,15 +1,5 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
 # Measure the image size the optimisation actually bought.
-#
-# "Reduced image size by X%" is only worth saying on a resume if you measured
-# it. This builds the service repo's ORIGINAL Dockerfile and this project's
-# optimised one from the same source tree and prints both.
-#
-#   ./scripts/measure-image-size.sh ../FinSight-360 finsight
-#
-# Writes a markdown table to docs/image-size-report.md.
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 SERVICE_REPO="${1:?usage: measure-image-size.sh <path-to-service-repo> <service-key>}"
@@ -20,20 +10,8 @@ SERVICE_REPO="$(cd "$SERVICE_REPO" && pwd)"
 command -v docker >/dev/null || { echo "docker not running" >&2; exit 1; }
 
 # --- Two different numbers, and they are both "the image size" -------------
-#
-# COMPRESSED is what crosses the network on `docker pull` and what ECR bills
-# for storage. UNCOMPRESSED is what the layer cache occupies on the host.
-#
-# Which one `docker image inspect --format '{{.Size}}'` returns DEPENDS ON THE
-# STORAGE DRIVER. With the classic image store it is uncompressed. With the
-# containerd snapshotter — the default from Docker 25 and unconditional by 29 —
-# it is compressed. On this machine the same image reported 342MB from
-# `docker images` and 71MB from `inspect`, a 4.8x difference, with no error and
-# no warning from either.
-#
-# That is exactly the shape of mistake trap 27 warns about: a number that looks
-# measured, is measured, and is measuring something other than what the label
-# says. So report both, say which is which, and say which store produced them.
+# COMPRESSED is what crosses the network on `docker pull` and what ECR bills for
+# storage.
 
 uses_containerd_store() {
   docker info --format '{{.DriverStatus}}' 2>/dev/null | grep -q 'io.containerd.snapshotter'

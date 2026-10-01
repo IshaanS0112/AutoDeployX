@@ -1,10 +1,5 @@
-# AutoDeployX — copied into the service repo checkout as .dockerignore before
-# the image build. Kept here (not in the service repos) so the deployment
-# artifacts stay owned by this repo.
-#
-# Everything excluded here is either (a) never needed at runtime, or (b) a way
-# to leak something. .env is in the second category and is the reason this file
-# is not merely a build-speed optimisation.
+# AutoDeployX — copied into the service repo checkout as .dockerignore before the
+# image build.
 
 .git
 .github

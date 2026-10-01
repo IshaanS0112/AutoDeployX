@@ -1,20 +1,5 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
 # One-time database bootstrap. Run once, after the first `terraform apply`.
-#
-# Terraform creates the RDS INSTANCE. This creates the per-service DATABASES
-# and the least-privilege roles that own them, using the passwords Terraform
-# already generated and stored in Secrets Manager — so the connection string
-# the app receives at runtime actually works.
-#
-# Why not Terraform: the postgresql provider has to open a connection to the
-# instance during plan AND apply. That makes every future `terraform plan`
-# fail from any network that cannot reach RDS — including a laptop on a
-# different wifi than the one in operator_cidr. A one-time script that fails
-# loudly is better than a permanent planning dependency.
-#
-# Requires: psql, and your IP in `operator_cidr` (terraform.tfvars).
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -76,11 +61,9 @@ SQL
     "CREATE DATABASE ${db} OWNER ${user};" 2>/dev/null \
     || echo "  database ${db} already exists"
 
-  # Least privilege inside the database too. The app role owns the public
-  # schema of its OWN database and has no rights in any other — so a SQL
-  # injection in FinSight cannot read StrategySphere's tables even though
-  # they share an instance. PUBLIC is revoked so no future role inherits
-  # access by default.
+  # Least privilege inside the database too. The app role owns the public schema of
+  # its OWN database and has no rights in any other — so a SQL injection in FinSight
+  # cannot read StrategySphere's.
   psql -h "$RDS_HOST" -U "$MASTER_USER" -d "$db" -v ON_ERROR_STOP=1 <<SQL
 REVOKE ALL ON DATABASE ${db} FROM PUBLIC;
 GRANT CONNECT ON DATABASE ${db} TO ${user};

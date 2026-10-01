@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
 # terraform destroy, with the guardrails that make it safe to run casually.
-#
-# Running this between demos is the entire cost strategy for this project. The
-# stack costs roughly $0.05/hour running and $0.00 destroyed; the state bucket
-# and lock table survive, so bringing it back is one `terraform apply`.
-#
-#   ./scripts/teardown.sh            # prompts
-#   ./scripts/teardown.sh --yes      # no prompt (for a scheduled teardown)
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

@@ -1,18 +1,6 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
-# Step 1 of setup: create the S3 bucket and DynamoDB lock table that hold the
-# main stack's state, then write terraform/backend.<env>.hcl from the outputs.
-#
-# The bucket and table are created ONCE PER AWS ACCOUNT and shared by every
-# environment. Environments are separated by state KEY, not by bucket: the
-# bucket is versioned, encrypted and effectively free, while a second one is a
-# second thing to bootstrap, forget about, and leave behind on teardown.
-#
-#   ./scripts/bootstrap-state.sh              # production (default)
-#   ./scripts/bootstrap-state.sh dev          # a second environment
-#
-# See docs/setup.md and terraform/envs/README.md.
-# ---------------------------------------------------------------------------
+# Step 1 of setup: create the S3 bucket and DynamoDB lock table that hold the main
+# stack's state, then write terraform/backend.<env>.hcl from the outputs.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

@@ -1,22 +1,5 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
 # Take a manual RDS snapshot, list them, or rehearse a restore.
-#
-#   ./scripts/db-snapshot.sh create             # before a risky migration
-#   ./scripts/db-snapshot.sh list
-#   ./scripts/db-snapshot.sh restore-drill      # restore to a NEW instance
-#   ./scripts/db-snapshot.sh cleanup            # delete drill instances
-#
-# Why a manual snapshot before a migration. Automated backups are on with
-# 1-day retention and point-in-time recovery, and PITR is the better tool for
-# "undo the last twenty minutes". A manual snapshot is for the case where you
-# want a named, durable marker that survives the retention window and that you
-# can restore from in six weeks when someone asks what the schema looked like.
-#
-# Why a restore DRILL and not a restore. A backup nobody has restored is a
-# hypothesis. This restores to a NEW instance so the drill costs an hour of
-# db.t3.micro and proves the snapshot is real, without touching production.
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

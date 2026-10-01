@@ -23,11 +23,7 @@ variable "tags" {
 }
 
 # --- TLS (optional) --------------------------------------------------------
-# Everything below is inert unless `domain_name` is set. With no domain the
-# module behaves exactly as it did before: one HTTP listener per service, one
-# port each. With a domain it switches to the production-correct shape —
-# HTTPS on :443, host-based routing, and :80 redirecting — because that is what
-# a certificate makes possible, and the certificate is what needs the domain.
+# Everything below is inert unless `domain_name` is set.
 
 variable "domain_name" {
   description = <<-EOT

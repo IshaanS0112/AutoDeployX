@@ -1,18 +1,6 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
-# Validate services/services.json — the single source of truth that both the
-# GitHub Actions matrix and Terraform read (§4.1).
-#
-# This lived inline in .github/workflows/ci.yml, which meant it could only run
-# in CI and could not be tested. A validator nobody can run against a
-# deliberately broken input is a validator nobody knows works.
-#
-#   ./scripts/validate-manifest.sh                     # validate the real file
-#   ./scripts/validate-manifest.sh path/to/other.json  # validate a copy
-#   ./scripts/validate-manifest.sh --self-test         # prove it rejects bad input
-#
-# Exit 0 = valid. Exit 1 = invalid, with the reason on stderr.
-# ---------------------------------------------------------------------------
+# Validate services/services.json — the single source of truth that both the GitHub
+# Actions matrix and Terraform read (§4.1).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,11 +33,7 @@ validate() {
     || fail ".services must be a non-empty array"
 
   # Every field Terraform or a workflow indexes into must be present and of the
-  # right type. A missing key here surfaces at deploy time otherwise — in the
-  # middle of a rollout.
-  #
-  # $n is bound BEFORE the pipe: inside the pipe the context is the filtered
-  # array, where `.services` no longer exists.
+  # right type.
   jq -e '(.services|length) as $n
          | [.services[] | select(
              (.key|type=="string") and (.key|test("^[a-z0-9][a-z0-9-]*$")) and
@@ -79,16 +63,8 @@ validate() {
            )] | length == $n' "$file" >/dev/null \
     || fail "a service is missing its migrations{} or db{} block, or a field has the wrong type"
 
-  # THE CONNECTION BUDGET.
-  #
-  # db.t3.micro allows roughly 87 connections (LEAST({DBInstanceClassMemory/
-  # 9531392}, 5000) on 1GB). Every task opens up to pool_size + max_overflow,
-  # and a rolling deploy runs at up to deployment_maximum_percent — 200% — so
-  # the peak is DOUBLE the steady-state count. A migration task adds one more.
-  #
-  # Exceeding it does not fail the deploy. It fails the NEXT request, with
-  # "FATAL: remaining connection slots are reserved", on a service that has
-  # just gone green. That is why this is a gate and not a comment.
+  # THE CONNECTION BUDGET. db.t3.micro allows roughly 87 connections
+  # (LEAST({DBInstanceClassMemory/ 9531392}, 5000) on 1GB).
   local budget peak reserved=10
   budget="${DB_MAX_CONNECTIONS:-87}"
   peak="$(jq -r '

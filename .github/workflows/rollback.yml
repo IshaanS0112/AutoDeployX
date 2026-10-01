@@ -1,16 +1,8 @@
 name: Rollback
 
-# Manual rollback to a specific commit. The image for that SHA is already in
-# ECR (tags are immutable, and the lifecycle policy keeps the last 10), so this
-# does NOT rebuild anything — it registers a task definition pointing at the
-# existing image and updates the service.
-#
-# Rebuilding on rollback would defeat the purpose: you would be deploying a
-# fresh build of old source, which is not necessarily the same artifact that
-# was known to work.
-#
-# Usage: Actions -> Rollback -> Run workflow -> service + 8-char SHA.
-#        Or:  gh workflow run rollback.yml -f service=finsight -f sha=a3f9c21b
+# Manual rollback to a specific commit. The image for that SHA is already in ECR
+# (tags are immutable, and the lifecycle policy keeps the last 10), so this does NOT
+# rebuild anything — it.
 
 on:
   workflow_dispatch:

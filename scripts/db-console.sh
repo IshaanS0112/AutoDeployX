@@ -1,24 +1,5 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
 # A psql session against the deployed database, through ECS Exec.
-#
-#   ./scripts/db-console.sh finsight              # interactive
-#   ./scripts/db-console.sh finsight -c '\dt'     # one command
-#
-# Through a RUNNING TASK, not a direct connection. Two reasons:
-#
-#   1. It works regardless of topology. In the default public-subnet setup you
-#      could reach RDS directly from the operator CIDR; with
-#      enable_private_subnets there is no route at all, and this path keeps
-#      working without a bastion.
-#   2. It is audited. ECS Exec goes through SSM, which logs the session against
-#      an IAM principal. A psql connection from a laptop logs nothing beyond a
-#      Postgres connection record.
-#
-# The credential never touches your shell: the task already has DATABASE_URL
-# injected from Secrets Manager, and this reads it from the process
-# environment inside the container.
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -53,10 +34,8 @@ fi
 echo "==> ${SERVICE_NAME} task ${TASK_ARN##*/}" >&2
 echo "    Session is recorded by SSM against your IAM principal." >&2
 
-# psql is not in the runtime image by design — it would be a package and a
-# CVE surface for something used a handful of times a year. Python and
-# psycopg2 ARE there, because the application needs them, so the console is
-# built from what is already present.
+# psql is not in the runtime image by design — it would be a package and a CVE
+# surface for something used a handful of times a year.
 if [ "$#" -gt 0 ]; then
   SQL="$*"
   CMD="python -c \"

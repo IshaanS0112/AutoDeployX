@@ -1,25 +1,15 @@
-# One ECR repository per container image. Two services × {web, api} = four.
-#
-# Lifecycle policy matters more than it looks: ECR bills for storage, every
-# deploy pushes a new immutable tag, and without expiry a repo that gets pushed
-# to twice a day accumulates ~700 images a year. The policy below keeps the
-# last 10 tagged images and expires untagged layers after a day.
+# One ECR repository per container image.
 
 resource "aws_ecr_repository" "this" {
   for_each = var.repositories
 
   name = each.key
 
-  # Immutable tags: a given SHA tag can never be overwritten to point at
-  # different bytes. This is what makes "roll back to a3f9c21" a meaningful
-  # instruction — with mutable tags, the image that tag resolves to today is
-  # not necessarily the image it resolved to when it was deployed.
+  # Immutable tags are what make "roll back to a3f9c21" a defined operation.
   image_tag_mutability = "IMMUTABLE"
 
   image_scanning_configuration {
-    # Basic scanning is free. Trivy in the pipeline is the gate that fails a
-    # build; this is the second look that catches CVEs published AFTER the
-    # image was already pushed and deployed.
+    # Basic scanning is free.
     scan_on_push = true
   }
 

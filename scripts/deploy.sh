@@ -1,15 +1,6 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
-# Deploy one service at one image tag.
-#
-# Called by .github/workflows/deploy.yml and rollback.yml, and runnable by hand.
-# It does NOT build anything — the image must already be in ECR. That is what
-# makes rollback safe: rolling back redeploys the exact artifact that was
-# running before, not a fresh build of old source.
-#
-#   SERVICE_KEY=finsight IMAGE_TAG=a3f9c21b CLUSTER=autodeployx-production \
-#     AWS_REGION=ap-south-1 ./scripts/deploy.sh
-# ---------------------------------------------------------------------------
+# Deploy one service at one image tag. Called by .github/workflows/deploy.yml and
+# rollback.yml, and runnable by hand.
 set -euo pipefail
 
 SERVICE_KEY="${SERVICE_KEY:?SERVICE_KEY is required (e.g. finsight)}"
@@ -96,15 +87,8 @@ aws ecs update-service \
   --query 'service.deployments[?status==`PRIMARY`].[id,rolloutState]' --output text
 endgroup
 
-# --- 4. Watch the rollout ---------------------------------------------------
-# NOT `aws ecs wait services-stable`. That command returns success once the
-# service is stable — and a service that the circuit breaker has just ROLLED
-# BACK is perfectly stable. It would report a failed deploy as a green build.
-#
-# Polling rolloutState is what distinguishes the three outcomes:
-#   COMPLETED           -> the new revision is serving traffic
-#   FAILED              -> circuit breaker tripped, rollback in progress
-#   ROLLBACK_*          -> the PREVIOUS revision is serving traffic
+# --- 4. Watch the rollout --------------------------------------------------- NOT
+# `aws ecs wait services-stable`.
 group "Waiting for rollout (timeout ${DEPLOY_TIMEOUT_SECONDS}s)"
 
 deadline=$(( $(date +%s) + DEPLOY_TIMEOUT_SECONDS ))
@@ -112,11 +96,7 @@ final_state=""
 last_reason=""
 
 while [ "$(date +%s)" -lt "$deadline" ]; do
-  # IFS must be a literal tab, not the default whitespace. `--output text`
-  # separates fields with tabs, and rolloutStateReason is a full English
-  # sentence ("ECS deployment ecs-svc/... in progress."). With default IFS the
-  # reason's words spill into running and desired, and the loop reads garbage
-  # counts while reporting a plausible-looking state.
+  # IFS must be a literal tab, not the default whitespace.
   # shellcheck disable=SC2016  # backticks are JMESPath, not command substitution
   IFS=$'\t' read -r state reason running desired <<<"$(aws ecs describe-services \
     --cluster "$CLUSTER" --services "$SERVICE_NAME" \

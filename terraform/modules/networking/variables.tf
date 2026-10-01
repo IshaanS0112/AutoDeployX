@@ -46,18 +46,7 @@ variable "availability_zones" {
   }
 }
 
-# ---------------------------------------------------------------------------
-# Private networking. OFF by default.
-#
-# The default topology — tasks in public subnets with a public IP, isolated by
-# security groups chained by ID — is a deliberate cost decision worth ~$32/month
-# (ADR 0008). It is also, honestly, the weaker of the two designs: a public IP
-# is one misconfigured security group away from being reachable, and a private
-# subnet is not.
-#
-# These variables build the production-correct version. Turning either on
-# changes the monthly bill materially, so each says by how much.
-# ---------------------------------------------------------------------------
+# Private networking.
 
 variable "enable_private_subnets" {
   description = <<-EOT

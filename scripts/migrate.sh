@@ -1,21 +1,6 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
-# Run one service's schema migration as a one-off ECS task, from the SAME image
-# the deploy is about to ship, and block until it succeeds or fails.
-#
-#   SERVICE_KEY=strategysphere IMAGE_TAG=a3f9c21b CLUSTER=autodeployx-production \
-#     AWS_REGION=ap-south-1 ./scripts/migrate.sh
-#
-# Exit 0 = schema is at head, safe to deploy.
-# Exit 1 = migration failed. The pipeline stops here and the PREVIOUS revision
-#          keeps serving, which is correct: old code and old schema still match.
-#
-# Why this runs before the rollout and not as part of it: see the header of
-# terraform/modules/migrations/main.tf. Short version — a container inside the
-# service task runs once per TASK, so it runs two or three times concurrently
-# during a 200% rolling deploy, and it runs after the first new task is already
-# live against an unmigrated schema.
-# ---------------------------------------------------------------------------
+# Run one service's schema migration as a one-off ECS task, from the SAME image the
+# deploy is about to ship, and block until it succeeds or fails.
 set -euo pipefail
 
 SERVICE_KEY="${SERVICE_KEY:?SERVICE_KEY is required (e.g. strategysphere)}"
@@ -56,10 +41,8 @@ LOG_GROUP="/ecs/${CLUSTER}/${SERVICE_KEY}-migrate"
 log "service=${SERVICE_KEY} tag=${IMAGE_TAG} family=${FAMILY} timeout=${TIMEOUT}s"
 
 # --- Network placement, read from the service itself ------------------------
-# Rather than duplicating subnet and security-group ids here, take them from
-# the service that is about to be updated. They are guaranteed to be the ones
-# that can actually reach RDS, and they follow automatically if the topology
-# changes (public subnets -> private + NAT).
+# Rather than duplicating subnet and security-group ids here, take them from the
+# service that is about to be.
 group "Resolving network configuration"
 NETWORK_JSON="$(aws ecs describe-services \
   --cluster "$CLUSTER" --services "${CLUSTER}-${SERVICE_KEY}" \
@@ -73,10 +56,8 @@ fi
 echo "$NETWORK_JSON" | jq -c '{subnets, securityGroups, assignPublicIp}'
 endgroup
 
-# --- Pin the image to the SHA being deployed --------------------------------
-# The registered task definition carries whatever tag Terraform put there. The
-# migration must run from the image about to ship, or it applies a migration
-# the deployed code does not expect.
+# --- Pin the image to the SHA being deployed -------------------------------- The
+# registered task definition carries whatever tag Terraform put there.
 group "Registering migration revision @ ${IMAGE_TAG}"
 CURRENT_DEF="$(aws ecs describe-task-definition --task-definition "$FAMILY" \
   --query 'taskDefinition' --output json)"

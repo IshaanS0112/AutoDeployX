@@ -1,26 +1,4 @@
 # Schema migrations as a one-off ECS task, run BEFORE the service rollout.
-#
-# Why this is a separate task definition and not a container in the service
-# task:
-#
-#   A migration must run EXACTLY ONCE per deploy. A container inside the
-#   service task runs once per TASK — so at desired_count = 2, or during a
-#   rolling deploy where old and new tasks overlap, it runs two or three times
-#   concurrently against the same database. Alembic takes a lock and the losers
-#   fail, which turns a healthy deploy red for a reason that has nothing to do
-#   with the change being deployed.
-#
-#   It also must run before ANY new task serves traffic. An init container
-#   inside the service task runs after the rollout has already begun, so the
-#   first new task is live against an unmigrated schema for the duration.
-#
-# So: RunTask, wait for exit code 0, then update the service. The pipeline
-# stops if the migration fails and the previous revision keeps serving — which
-# is the correct outcome, because the old code and the old schema still match.
-#
-# The image is the SAME image the deploy is about to ship. Running migrations
-# from a different build is how you apply a migration that the deployed code
-# does not expect.
 
 locals {
   log_group_name = "/ecs/${var.name_prefix}/${var.service_key}-migrate"
@@ -60,10 +38,7 @@ resource "aws_ecs_task_definition" "this" {
       environment = [
         { name = "GIT_SHA", value = var.image_tag },
         { name = "SERVICE_NAME", value = var.service_key },
-        # One connection, no pool. A migration opens a single session and holds
-        # it; a pool here would reserve connections the running service needs,
-        # and during a rolling deploy those are exactly the connections that are
-        # scarcest.
+        # One connection, no pool.
         { name = "DB_POOL_SIZE", value = "1" },
         { name = "DB_MAX_OVERFLOW", value = "0" },
       ]

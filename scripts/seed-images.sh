@@ -1,16 +1,5 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
 # Build and push the FIRST images, locally, so the services can start.
-#
-# Why this exists: `terraform apply` creates the ECS services pointing at an
-# image tag that does not exist in ECR yet, so the tasks fail to pull until
-# something pushes one. Normally that something is the pipeline — but waiting
-# for a push to main to find out whether the infrastructure works is a slow
-# feedback loop. This closes it.
-#
-# After this runs once, the pipeline owns deployments and you never need it
-# again.
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

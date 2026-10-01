@@ -1,25 +1,10 @@
 # AutoDeployX's rules about itself.
-#
-# Every rule here corresponds to a claim made in docs/architecture.md or
-# docs/cost-breakdown.md. A claim in prose rots the first time someone edits the
-# Terraform; a claim here fails the build instead.
-#
-# Run with:  make policy
-# These parse the HCL directly, so they need no AWS account and no plan.
 
 package main
 
 # --- Cost ------------------------------------------------------------------
 
 # The NAT gateway claim, in its current form.
-#
-# This rule used to say "there is no aws_nat_gateway resource". That stopped
-# being the claim once the expensive options were built as switches: the
-# resource now exists and creates nothing unless a variable says so. The claim
-# the README actually makes is narrower and more useful — **the default apply
-# does not create one** — so that is what is enforced.
-#
-# An ungated NAT gateway is $32/month that nobody chose.
 deny contains msg if {
 	some name
 	gw := input.resource.aws_nat_gateway[name][_]
@@ -51,12 +36,6 @@ is_gated(resource) if {
 }
 
 # Every switch that costs money must default to OFF.
-#
-# This is the rule that actually protects the cost story. Building the
-# expensive options as variables is only safe while their defaults are false —
-# one edit turning `default = false` into `default = true` would quietly move
-# the stack from $0.033/hour to something an order of magnitude larger, and
-# nothing else in the repository would notice.
 expensive_switches := {
 	"enable_nat_gateway",
 	"enable_vpc_endpoints",
@@ -83,9 +62,7 @@ deny contains msg if {
 	msg := sprintf("variable rds_enhanced_monitoring_interval defaults to %v. Enhanced monitoring is billed per instance per minute; it defaults to 0.", [v.default])
 }
 
-# A variable that costs money must SAY what it costs. The suppression list in
-# scripts/policy-check.sh carries its arguments inline for the same reason: a
-# number a reader can check beats an assurance they cannot.
+# A variable that costs money must SAY what it costs.
 deny contains msg if {
 	some name
 	expensive_switches[name]
@@ -117,10 +94,7 @@ deny contains msg if {
 
 # --- Network isolation -----------------------------------------------------
 
-# The database is in a public subnet as a deliberate cost decision. What makes
-# that acceptable is that 5432 is reachable from the task security group and
-# one operator address and nothing else. An open CIDR on that port removes the
-# entire justification.
+# The database is in a public subnet as a deliberate cost decision.
 deny contains msg if {
 	some name
 	rule := input.resource.aws_vpc_security_group_ingress_rule[name][_]
@@ -190,9 +164,8 @@ deny contains msg if {
 
 # --- Secrets ---------------------------------------------------------------
 
-# A secret in `environment` is a plaintext value in the task definition, which
-# is readable by anyone with ecs:DescribeTaskDefinition. Secrets go in
-# `secrets`, by ARN, resolved by the ECS agent at task start.
+# A secret in `environment` is a plaintext value in the task definition, which is
+# readable by anyone with ecs:DescribeTaskDefinition.
 deny contains msg if {
 	some name
 	td := input.resource.aws_ecs_task_definition[name][_]
@@ -201,9 +174,8 @@ deny contains msg if {
 	msg := sprintf("aws_ecs_task_definition.%s: a secret-looking name appears in `environment` rather than `secrets`. Environment values are plaintext in the task definition.", [name])
 }
 
-# Trap 9: the default 30-day recovery window makes rebuild-after-teardown fail
-# with "a secret with this name is scheduled for deletion". This project is
-# torn down between demos on purpose, so the window must be zero.
+# The default 30-day recovery window breaks rebuild-after-teardown: re-applying
+# fails with "a secret with this name is scheduled for deletion".
 deny contains msg if {
 	some name
 	secret := input.resource.aws_secretsmanager_secret[name][_]
@@ -213,9 +185,8 @@ deny contains msg if {
 
 # --- Portability -----------------------------------------------------------
 
-# A literal account id in the source means the stack only applies to one
-# account, and usually means an ARN that should have been constructed from
-# data.aws_caller_identity.
+# A literal account id in the source means the stack only applies to one account,
+# and usually means an ARN that should have been constructed from
 deny contains msg if {
 	some kind, name
 	resource := input.resource[kind][name][_]
@@ -241,13 +212,9 @@ warn contains msg if {
 	msg := sprintf("aws_lb.%s: drop_invalid_header_fields is off. It is free and it closes the request-smuggling class of bug.", [name])
 }
 
-
 # --- Backend invariants ----------------------------------------------------
 
-# A migration task must not hold a connection pool. It runs during the rollout
-# window, when both the old and new task sets are connected and free
-# connections are scarcest — a pool here reserves connections the running
-# service needs to stay up.
+# A migration task must not hold a connection pool.
 deny contains msg if {
 	some name
 	td := input.resource.aws_ecs_task_definition[name][_]
@@ -257,9 +224,7 @@ deny contains msg if {
 	msg := sprintf("aws_ecs_task_definition.%s: the migration task sets DB_POOL_SIZE above 1. It runs during the 200%% rollout window and would reserve connections the live service needs.", [name])
 }
 
-# A container the ALB routes to must be able to outlive the load balancer's
-# drain. Below it, ECS sends SIGKILL while the ALB is still draining into the
-# container, and the client sees a connection reset on a successful deploy.
+# A container the ALB routes to must be able to outlive the load balancer's drain.
 warn contains msg if {
 	some name
 	td := input.resource.aws_ecs_task_definition[name][_]

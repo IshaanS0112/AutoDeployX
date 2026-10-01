@@ -1,32 +1,10 @@
-# ---------------------------------------------------------------------------
-# GitHub Actions -> AWS via OIDC. No long-lived access keys anywhere.
-#
-# What this replaces: an AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY pair stored
-# as a GitHub secret. Those credentials are valid until someone remembers to
-# rotate them, work from anywhere on the internet, and are one `echo $SECRET |
-# base64` in a malicious dependency away from being exfiltrated. Leaked CI keys
-# are one of the most common real breach paths there is.
-#
-# What happens instead: GitHub mints a short-lived JSON Web Token describing
-# the workflow run — which repo, which ref, which environment. AWS validates
-# that token against GitHub's public keys, checks the claims against the trust
-# policy below, and hands back STS credentials that expire in an hour and can
-# only do the things in the attached policy.
-#
-# The security property that matters: the trust policy pins `sub` to specific
-# refs. A pull request from a fork gets `repo:owner/repo:pull_request` as its
-# subject and cannot assume this role at all — regardless of what workflow file
-# that PR contains. There is no secret for it to steal, because there is no
-# secret.
-# ---------------------------------------------------------------------------
+# GitHub Actions -> AWS via OIDC.
 
 data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 # AWS validates GitHub's OIDC certificate chain itself for the well-known
 # token.actions.githubusercontent.com issuer, but the API still requires a
-# thumbprint. Fetching it rather than hardcoding it means the config does not
-# silently rot when GitHub rotates its intermediate CA.
 data "tls_certificate" "github" {
   count = var.create_oidc_provider ? 1 : 0
   url   = "https://token.actions.githubusercontent.com/.well-known/openid-configuration"
@@ -57,17 +35,14 @@ data "aws_iam_policy_document" "github_assume_role" {
     }
 
     # Audience must be the STS audience GitHub was asked to mint the token for.
-    # Without this condition the role would trust a token issued for any
-    # audience, which is the classic OIDC misconfiguration.
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:aud"
       values   = ["sts.amazonaws.com"]
     }
 
-    # The actual scope: which repo, which ref/environment. StringLike (not
-    # StringEquals) only because the list may contain a wildcard for tags;
-    # every default value is fully qualified.
+    # The actual scope: only tokens whose sub claim matches one of these refs
+    # may assume the role. A fork's pull_request subject cannot.
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
@@ -135,11 +110,8 @@ data "aws_iam_policy_document" "github_deploy" {
       "ecs:DescribeTaskDefinition",
       "ecs:ListTaskDefinitions",
     ]
-    # These four actions do not support resource-level permissions in IAM —
-    # AWS evaluates them against "*" or not at all. Narrowing them is not
-    # possible, so the containment comes from UpdateService above being scoped:
-    # the pipeline can register a task definition, but can only point THIS
-    # project's services at one.
+    # These four actions do not support resource-level permissions in IAM — AWS
+    # evaluates them against "*" or not at all.
     resources = ["*"]
   }
 
@@ -160,12 +132,6 @@ data "aws_iam_policy_document" "github_deploy" {
 
   # --- Migrations ---------------------------------------------------------
   # ecs:RunTask DOES support resource-level permissions, unlike
-  # RegisterTaskDefinition — so this one is scoped properly: the pipeline may
-  # start the migration task definitions for this project's services, in this
-  # cluster, and nothing else.
-  #
-  # Without the cluster condition, a task-definition-scoped RunTask would still
-  # let the holder start that task in any cluster in the account.
   statement {
     sid       = "RunMigrationTasksOnly"
     effect    = "Allow"
@@ -199,10 +165,6 @@ data "aws_iam_policy_document" "github_deploy" {
     effect  = "Allow"
     actions = ["iam:PassRole"]
     # Exactly the two roles the task definition names, and nothing else.
-    # Unscoped iam:PassRole is a privilege-escalation primitive: it lets the
-    # holder attach ANY role in the account to a task they control and inherit
-    # its permissions. This is the single most commonly over-granted permission
-    # in CI pipelines.
     resources = [
       aws_iam_role.ecs_task_execution.arn,
       aws_iam_role.ecs_task.arn,
@@ -236,11 +198,7 @@ resource "aws_iam_role_policy" "github_deploy" {
   policy = data.aws_iam_policy_document.github_deploy.json
 }
 
-# ---------------------------------------------------------------------------
 # ECS task EXECUTION role — used by the ECS agent, not by your code.
-# It pulls the image, creates the log stream, and resolves the Secrets Manager
-# ARNs in the task definition into environment variables inside the container.
-# ---------------------------------------------------------------------------
 
 data "aws_iam_policy_document" "ecs_tasks_assume" {
   statement {
@@ -286,15 +244,7 @@ resource "aws_iam_role_policy" "ecs_task_execution_secrets" {
   policy = data.aws_iam_policy_document.ecs_task_execution_secrets.json
 }
 
-# ---------------------------------------------------------------------------
 # ECS TASK role — the identity the application code itself runs as.
-#
-# It is deliberately almost empty. FinSight and StrategySphere talk to Postgres
-# and to the Anthropic API; neither calls an AWS service. Giving the task role
-# permissions "just in case" is how a compromised web container becomes an
-# account-wide incident. Only ECS Exec (interactive shell into a running task,
-# for debugging) is granted — see docs/runbook.md.
-# ---------------------------------------------------------------------------
 
 resource "aws_iam_role" "ecs_task" {
   name               = "${var.name_prefix}-ecs-task"

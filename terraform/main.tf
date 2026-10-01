@@ -1,10 +1,4 @@
-# ---------------------------------------------------------------------------
 # AutoDeployX — root module.
-#
-# Reads services/services.json — the same file the GitHub Actions matrix reads —
-# so the pipeline and the infrastructure can never disagree about what is being
-# deployed. Adding a service is one object in that file.
-# ---------------------------------------------------------------------------
 
 provider "aws" {
   region = var.aws_region
@@ -44,11 +38,7 @@ locals {
   cluster_name = local.name_prefix
   cluster_arn  = "arn:${local.partition}:ecs:${var.aws_region}:${local.account_id}:cluster/${local.cluster_name}"
 
-  # Constructed rather than read from the resource, deliberately. The IAM
-  # module needs these ARNs to scope the deploy policy, and the ECS module
-  # needs IAM's role ARNs to build the task definition — a cycle. Because the
-  # naming is deterministic and owned here, the ARN can be derived without
-  # depending on the resource, which breaks it.
+  # Constructed rather than read from the resource, deliberately.
   ecs_service_arns = [
     for key in keys(local.services) :
     "arn:${local.partition}:ecs:${var.aws_region}:${local.account_id}:service/${local.cluster_name}/${local.name_prefix}-${key}"
@@ -65,9 +55,7 @@ locals {
   alb_public_ports = local.tls_enabled ? [80, 443] : [for s in local.services : s.alb_listener_port]
 }
 
-# ---------------------------------------------------------------------------
 # Cost guardrails first. Nothing below this line is free.
-# ---------------------------------------------------------------------------
 module "budgets" {
   source = "./modules/budgets"
 
@@ -135,9 +123,7 @@ module "rds" {
   tags = local.common_tags
 }
 
-# The Anthropic key, if supplied. Optional by design: both services fall back
-# to a deterministic template for narration and every computed number is
-# unchanged without it.
+# The Anthropic key, if supplied.
 resource "aws_secretsmanager_secret" "anthropic" {
   count = var.anthropic_api_key != "" ? 1 : 0
 
@@ -160,9 +146,7 @@ module "alb" {
 
   name_prefix = local.name_prefix
   vpc_id      = module.networking.vpc_id
-  # The ALB is ALWAYS in the public subnets, whatever the workload does. An
-  # internet-facing load balancer with no route to the internet gateway is a
-  # load balancer that never answers.
+  # The ALB is ALWAYS in the public subnets, whatever the workload does.
   subnet_ids        = module.networking.public_subnet_ids
   security_group_id = module.networking.alb_security_group_id
 
@@ -192,10 +176,8 @@ module "iam" {
   ecs_service_arns    = local.ecs_service_arns
   ecs_cluster_arn     = local.cluster_arn
 
-  # Constructed, not referenced — same technique and same reason as
-  # ecs_service_arns above (ADR 0007). A task definition ARN carries a revision
-  # suffix that changes on every register, so the policy is scoped to the
-  # FAMILY with a wildcard revision instead.
+  # Constructed, not referenced — same technique and same reason as ecs_service_arns
+  # above (ADR 0007).
   migration_task_definition_arns = [
     for key in keys(local.services) :
     "arn:${local.partition}:ecs:${var.aws_region}:${local.account_id}:task-definition/${local.name_prefix}-${key}-migrate:*"
@@ -214,9 +196,8 @@ resource "aws_ecs_cluster" "this" {
 
   setting {
     name = "containerInsights"
-    # Off by default: Container Insights publishes custom metrics that are not
-    # free-tier eligible. Turning it on is a one-variable change and is the
-    # right call the moment you need per-container memory attribution.
+    # Off by default: Container Insights publishes custom metrics that are
+    # not free-tier eligible and can cost more than the compute they observe.
     value = var.enable_container_insights ? "enabled" : "disabled"
   }
 
@@ -243,9 +224,7 @@ module "service" {
 
   cluster_arn = aws_ecs_cluster.this.arn
   subnet_ids  = module.networking.workload_subnet_ids
-  # A task in a public subnet needs a public IP to reach ECR at all. A task in
-  # a private subnet must NOT have one — it reaches ECR through the NAT gateway
-  # or the VPC endpoints instead.
+  # A task in a public subnet needs a public IP to reach ECR at all.
   assign_public_ip  = module.networking.assign_public_ip
   security_group_id = module.networking.tasks_security_group_id
   target_group_arn  = module.alb.target_group_arns[each.key]
@@ -279,11 +258,6 @@ module "service" {
 }
 
 # Migration task definitions, one per service that has them enabled.
-#
-# Registered for every service regardless of migrations.enabled: the task
-# definition costs nothing until something calls RunTask, and having it
-# present means turning migrations on is a manifest edit rather than a
-# Terraform change. The PIPELINE decides whether to run it.
 module "migrations" {
   source   = "./modules/migrations"
   for_each = local.services

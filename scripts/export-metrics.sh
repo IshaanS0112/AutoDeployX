@@ -1,27 +1,6 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
-# Export this stack's CloudWatch metrics as NDJSON — one JSON object per
-# datapoint, on stdout.
-#
-#   ./scripts/export-metrics.sh                      # last hour, 5m periods
-#   ./scripts/export-metrics.sh --since 24h --period 300
-#   ./scripts/export-metrics.sh --webhook https://...  # POST each batch
-#
-# Why this exists. CloudWatch alarms are FIXED THRESHOLDS: "5xx above 5 for two
-# minutes". That is the right tool for a symptom you can name in advance. It is
-# the wrong tool for "this is unusual for a Tuesday" — which needs the
-# distribution, not a line.
-#
-# Rather than build an anomaly detector in here (the project deliberately does
-# not grow a dashboard — see docs/architecture.md), this emits the stream in a
-# plain format so something else can. NDJSON because it is appendable,
-# greppable, and loads into pandas, DuckDB or jq without a parser.
-#
-# Cost: GetMetricData is charged per metric requested. The default window is
-# ~120 datapoint-requests per run, which is a fraction of a cent. Running it on
-# a one-minute loop forever is not free — use --period to match how fast the
-# thing you care about actually moves.
-# ---------------------------------------------------------------------------
+# Export this stack's CloudWatch metrics as NDJSON — one JSON object per datapoint,
+# on stdout.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

@@ -1,17 +1,6 @@
 name: Drift detection
 
-# Terraform state is a claim about what exists. Reality is what actually
-# exists. They diverge the moment anyone clicks something in the console, or an
-# AWS-side default changes, or a resource is deleted out from under the state.
-#
-# The failure mode this catches is specific and nasty: drift is invisible until
-# the next apply, and the next apply is the worst possible moment to discover
-# it — because by then you are trying to ship something else, and the plan is
-# suddenly full of changes you did not write.
-#
-# `plan -detailed-exitcode` returns 0 for no changes, 2 for changes, 1 for an
-# error. That third state is the one that makes this useful as a scheduled job:
-# a broken plan and a drifted plan are different problems.
+# Terraform state is a claim about what exists.
 
 on:
   schedule:

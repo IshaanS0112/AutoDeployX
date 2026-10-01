@@ -1,18 +1,6 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
 # Run the k6 load profile against a live URL and write the result into
 # docs/load-test-report.md.
-#
-#   ./scripts/load-test.sh http://<alb-dns>:80
-#   ./scripts/load-test.sh http://<alb-dns>:80 stress
-#
-# Profiles: ramp (default, ~2min), stress (~3min), soak (~22min).
-#
-# This costs money in the sense that it keeps the stack up while it runs, and
-# a stress run on FARGATE_SPOT with desired_count = 1 will show you exactly
-# what one task can do and nothing about how the service scales — because it
-# does not scale. That limitation is the point of measuring it.
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

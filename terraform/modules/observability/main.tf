@@ -1,28 +1,9 @@
 # Alarms and a dashboard over metrics AWS already publishes for free.
-#
-# Nothing here creates a custom metric. Container Insights would give richer
-# per-container CPU/memory, but it publishes custom metrics that are not
-# free-tier eligible and can quietly cost more than the compute they observe.
-# The ALB and ECS metrics used below are published at no charge.
-#
-# The four alarms are chosen to answer four different questions:
-#   5xx rate        — is the app returning errors?
-#   p95 latency     — is it slow (a different failure than errors)?
-#   running count   — is anything running at all?
-#   unhealthy hosts — is it running but failing health checks? (deploy stuck)
-#
-# This is also where AutoDeployX hands off to OpsForge Nexus: OpsForge computes
-# z-scores over a metric stream to catch anomalies a fixed threshold misses.
-# Fixed thresholds are what CloudWatch gives you for free, and they are what is
-# here. The two projects sit either side of that line on purpose.
 
 resource "aws_sns_topic" "alerts" {
   name = "${var.name_prefix}-alerts"
 
-  # The AWS-managed key, not a customer-managed one. A CMK is $1/month plus
-  # request charges; alias/aws/sns has no monthly charge and still means the
-  # alarm payloads — which name services, thresholds and the account — are
-  # encrypted at rest rather than sitting in plaintext in the topic.
+  # The AWS-managed key, not a customer-managed one.
   kms_master_key_id = "alias/aws/sns"
 
   tags = var.tags
@@ -33,8 +14,7 @@ resource "aws_sns_topic_subscription" "email" {
   protocol  = "email"
   endpoint  = var.alert_email
   # NOTE: AWS sends a confirmation email. Until it is clicked the subscription
-  # is "PendingConfirmation" and NO alarm will ever reach you. This is the most
-  # common reason a correctly-configured alarm appears to do nothing.
+  # is PendingConfirmation and NO alarm will ever reach you.
 }
 
 resource "aws_cloudwatch_metric_alarm" "alb_5xx" {
@@ -52,9 +32,8 @@ resource "aws_cloudwatch_metric_alarm" "alb_5xx" {
 
   dimensions = { LoadBalancer = var.alb_arn_suffix }
 
-  # Critical: without this, a period with NO requests evaluates as INSUFFICIENT
-  # DATA rather than OK, and the alarm sits in a permanently ambiguous state on
-  # a low-traffic service. "No traffic" is not "broken".
+  # Critical: without this, a period with no requests evaluates as
+  # INSUFFICIENT_DATA rather than OK. "No traffic" is not "broken".
   treat_missing_data = "notBreaching"
 
   alarm_actions = [aws_sns_topic.alerts.arn]
@@ -158,10 +137,7 @@ resource "aws_cloudwatch_metric_alarm" "service_running_count" {
     ServiceName = each.value.service_name
   }
 
-  # This metric only exists when Container Insights is on. With it off the
-  # alarm stays in INSUFFICIENT_DATA — which is why missing data is treated as
-  # "ignore" here rather than "breaching": an alarm that pages constantly
-  # because its metric does not exist trains you to ignore alarms.
+  # This metric only exists when Container Insights is on.
   treat_missing_data = "missing"
   alarm_actions      = [aws_sns_topic.alerts.arn]
   tags               = merge(var.tags, { Service = each.key })
@@ -336,29 +312,7 @@ resource "aws_cloudwatch_dashboard" "this" {
   })
 }
 
-# ---------------------------------------------------------------------------
 # SLO error-budget burn rate.
-#
-# The alarms above fire on fixed thresholds: "more than 5 errors in a minute".
-# That is the right shape for a symptom, and the wrong shape for a commitment.
-# Five errors a minute is catastrophic on a service doing ten requests a minute
-# and invisible on one doing ten thousand.
-#
-# A burn-rate alarm asks a different question: at the rate errors are arriving
-# RIGHT NOW, how fast is the month's error budget being consumed? With a 99%
-# SLO the budget is 1% of requests. Burning it at 14.4x means the whole month's
-# allowance is gone in roughly two days — that is worth waking up for, whatever
-# the absolute count is. Burning at 6x is worth a ticket.
-#
-# Two windows, deliberately:
-#   fast (1h)  — catches an outage in progress. High multiple, short window.
-#   slow (6h)  — catches a slow bleed that never trips the fast alarm but will
-#                still exhaust the budget. Low multiple, long window.
-#
-# Cost: zero. This is metric math over RequestCount and HTTPCode_Target_5XX_Count,
-# both of which the ALB already publishes for free. No custom metric is created,
-# which is the same constraint every other alarm in this module respects.
-# ---------------------------------------------------------------------------
 
 locals {
   # 99% SLO -> 0.01 error budget. The burn rate is the observed error ratio
@@ -395,9 +349,7 @@ resource "aws_cloudwatch_metric_alarm" "slo_burn" {
   threshold           = local.burn_windows[each.value.window].rate
   evaluation_periods  = local.burn_windows[each.value.window].evaluation_periods
 
-  # No traffic means no budget burned. Without this the alarm would sit in
-  # INSUFFICIENT_DATA on an idle demo stack, which is the state people learn to
-  # ignore.
+  # No traffic means no budget burned.
   treat_missing_data = "notBreaching"
 
   metric_query {
@@ -426,8 +378,7 @@ resource "aws_cloudwatch_metric_alarm" "slo_burn" {
     metric {
       namespace = "AWS/ApplicationELB"
       # Target 5xx, not ELB 5xx: this measures the application's own failures.
-      # ELB-generated 5xx (no healthy target) has its own alarm above, because
-      # it is a different fault with a different response.
+      # ELB-generated 5xx is a different fault with a different response.
       metric_name = "HTTPCode_Target_5XX_Count"
       stat        = "Sum"
       period      = local.burn_windows[each.value.window].period
@@ -445,16 +396,7 @@ resource "aws_cloudwatch_metric_alarm" "slo_burn" {
   })
 }
 
-# ---------------------------------------------------------------------------
 # Saved CloudWatch Logs Insights queries.
-#
-# These cost nothing to store and are the difference between "I have logs" and
-# "I can answer a question at 2am". Each one is a question somebody actually
-# asks during an incident, written down before the incident rather than
-# reconstructed from memory during it.
-#
-# They run against nginx's JSON access log, which is why that log is JSON.
-# ---------------------------------------------------------------------------
 
 locals {
   service_log_groups = [for key in keys(var.services) : "/ecs/${var.name_prefix}/${key}"]
@@ -523,9 +465,7 @@ resource "aws_cloudwatch_query_definition" "availability_slo" {
   log_group_names = local.service_log_groups
 
   # The same number the burn-rate alarms compute from ALB metrics, derived
-  # independently from the access log. When the two disagree, the difference is
-  # requests the ALB answered without reaching a target — which is a different
-  # fault with a different fix.
+  # independently from the access log.
   query_string = <<-QUERY
     fields status
     | filter ispresent(status)
@@ -540,8 +480,6 @@ resource "aws_cloudwatch_query_definition" "connection_pool_exhaustion" {
   log_group_names = local.service_log_groups
 
   # The specific failure the manifest's connection budget exists to prevent.
-  # It presents as a healthy deploy followed by 500s under load, so it is worth
-  # being able to confirm or rule out in one query.
   query_string = <<-QUERY
     fields @timestamp, @logStream, @message
     | filter @message like /remaining connection slots|QueuePool limit|too many clients|OperationalError/
@@ -567,9 +505,7 @@ resource "aws_cloudwatch_query_definition" "deploy_window" {
   name            = "${var.name_prefix}/08-what-happened-during-the-deploy"
   log_group_names = local.service_log_groups
 
-  # Run this with the time range set to the deploy window. Two commits serving
-  # at once is normal during a rollout; it is NOT normal afterwards, and this
-  # is how you tell which one you are looking at.
+  # Run this with the time range set to the deploy window.
   query_string = <<-QUERY
     fields @timestamp, @logStream, status, path, request_time
     | filter status >= 400

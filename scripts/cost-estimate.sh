@@ -1,25 +1,5 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
 # Price the stack that a tfvars file describes, before applying it.
-#
-#   ./scripts/cost-estimate.sh                      # production
-#   ./scripts/cost-estimate.sh dev
-#   ./scripts/cost-estimate.sh production --hourly
-#
-# Why this exists. Every expensive option in this project is now a variable
-# (see "THE EXPENSIVE SWITCHES" in terraform/variables.tf). That is good for
-# demonstrating the options and bad for the bill: a stack with four switches
-# flipped costs an order of magnitude more than the default, and Terraform will
-# not mention it.
-#
-# The numbers are ap-south-1 on-demand list prices, hardcoded and dated below.
-# This is an ESTIMATE, not a quote: it does not model data transfer, per-request
-# charges, or the free tier. It exists to make the SHAPE of a decision obvious —
-# "this plan is 30x the default" — not to predict an invoice to the cent.
-#
-# For a real number against a real plan, use Infracost. This runs with no
-# credentials, no plan, and no network.
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

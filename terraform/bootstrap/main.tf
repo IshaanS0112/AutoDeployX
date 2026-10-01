@@ -1,14 +1,4 @@
-# ---------------------------------------------------------------------------
-# State backend bootstrap. Run ONCE, before the main stack.
-#
-# The chicken-and-egg: the main stack keeps its state in S3 with a DynamoDB
-# lock table, but Terraform cannot create the bucket it is already trying to
-# store state in. So this tiny stack creates them with LOCAL state.
-#
-# That is fine here and only here: it manages two resources, changes roughly
-# never, and holds nothing sensitive. Its state file is committed nowhere and
-# losing it costs you an `import`, not your infrastructure.
-# ---------------------------------------------------------------------------
+# State backend bootstrap.
 
 terraform {
   required_version = ">= 1.6.0"
@@ -31,8 +21,7 @@ provider "aws" {
 }
 
 # S3 bucket names are globally unique across every AWS account on earth, so
-# "autodeployx-tfstate" is long gone. A random suffix makes this work on any
-# account without hand-editing a name.
+# "autodeployx-tfstate" is long gone.
 resource "random_id" "suffix" {
   byte_length = 4
 }
@@ -40,9 +29,7 @@ resource "random_id" "suffix" {
 resource "aws_s3_bucket" "state" {
   bucket = "${var.project}-tfstate-${random_id.suffix.hex}"
 
-  # This bucket is the record of what exists in the account. Deleting it by
-  # accident is the worst outcome in this repo, so destroy is blocked and
-  # teardown.sh does not touch it.
+  # This bucket is the record of what exists in the account.
   lifecycle {
     prevent_destroy = true
   }
@@ -51,9 +38,7 @@ resource "aws_s3_bucket" "state" {
 resource "aws_s3_bucket_versioning" "state" {
   bucket = aws_s3_bucket.state.id
   versioning_configuration {
-    # Every state write keeps the previous version. This is the undo button for
-    # a corrupted or truncated state file — you can roll back to the last known
-    # good version instead of reconstructing state by hand.
+    # Every state write keeps the previous version.
     status = "Enabled"
   }
 }

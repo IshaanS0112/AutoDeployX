@@ -1,21 +1,4 @@
 # VPC with PUBLIC SUBNETS ONLY.
-#
-# The production-correct pattern is private subnets for the tasks and the
-# database, with a NAT Gateway so tasks can still reach ECR and Secrets
-# Manager. A NAT Gateway costs ~$32/month plus data processing, every month,
-# whether or not anything is deployed behind it — more than the rest of this
-# stack combined.
-#
-# So: public subnets, tasks with public IPs, and security groups doing the
-# isolation work instead of network topology. The database is reachable only
-# from the task security group and one operator CIDR; nothing else in the world
-# can open a connection to it. This is a deliberate, documented cost tradeoff,
-# not an oversight — see docs/cost-breakdown.md and the README's honest-
-# limitations table.
-#
-# The alternative that keeps private subnets without NAT is VPC interface
-# endpoints for ECR/Logs/SecretsManager, at ~$7/month each × 5 endpoints.
-# Also more than the whole rest of the stack.
 
 data "aws_region" "current" {}
 
@@ -23,11 +6,8 @@ data "aws_availability_zones" "available" {
   # checkov:skip=CKV_AWS_394:Pinned two ways — the opt-in-status filter below excludes Local and Wavelength Zones, and var.availability_zones takes an explicit list. Either way the result is sliced to exactly two.
   state = "available"
 
-  # Local Zones and Wavelength Zones are returned by this data source and are
-  # NOT interchangeable with a standard AZ — Fargate and RDS are not available
-  # in them. Without this filter, AWS adding one to the region silently changes
-  # which two zones the slice below picks, and the next apply proposes to move
-  # the subnets, which means recreating them.
+  # Local Zones and Wavelength Zones are returned by this data source and are NOT
+  # interchangeable with a standard AZ — Fargate and RDS are not available
   filter {
     name   = "opt-in-status"
     values = ["opt-in-not-required"]
@@ -35,13 +15,8 @@ data "aws_availability_zones" "available" {
 }
 
 locals {
-  # Two AZs: an ALB requires subnets in at least two, and RDS needs a subnet
-  # group spanning two even for a single-AZ instance.
-  #
-  # An explicit list wins when given. The data source is convenient and it is
-  # also a moving target: its ordering is per-account and AWS can extend the
-  # result set. Pinning is what makes "the same tfvars rebuilds the same stack"
-  # true rather than usually true.
+  # Two AZs: an ALB requires two subnets, and RDS needs a subnet group
+  # spanning two even for a single-AZ instance.
   azs = length(var.availability_zones) > 0 ? var.availability_zones : slice(data.aws_availability_zones.available.names, 0, 2)
 }
 
@@ -58,14 +33,8 @@ resource "aws_internet_gateway" "this" {
   tags   = merge(var.tags, { Name = "${var.name_prefix}-igw" })
 }
 
-# Every VPC is created with a default security group that allows all traffic
-# between anything attached to it. Nothing here attaches to it on purpose — but
-# "nothing attaches to it on purpose" is exactly the property that stops being
-# true later. Declaring it with no rules at all makes it inert rather than
-# convenient.
-#
-# This resource does not create anything; it adopts the group AWS already made
-# and empties it.
+# Every VPC is created with a default security group that allows all traffic between
+# anything attached to it.
 resource "aws_default_security_group" "this" {
   vpc_id = aws_vpc.this.id
 
@@ -105,11 +74,8 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
-# --- Security groups -------------------------------------------------------
-# Three groups, chained. Each one references the previous by ID rather than by
-# CIDR, so the rule reads "traffic from the load balancer" rather than "traffic
-# from 10.0.0.0/16" — it stays correct if the address plan changes, and it is
-# self-documenting in the console.
+# --- Security groups ------------------------------------------------------- Three
+# groups, chained.
 
 resource "aws_security_group" "alb" {
   name        = "${var.name_prefix}-alb"
@@ -154,9 +120,7 @@ resource "aws_vpc_security_group_ingress_rule" "tasks_from_alb" {
   ip_protocol                  = "tcp"
 }
 
-# Deliberately absent: any rule opening the API port (8000). Containers in one
-# ECS task share a network namespace, so nginx reaches uvicorn on loopback and
-# the API is not addressable from outside the task at all.
+# Deliberately absent: a NAT gateway (~$32/mo). See var.enable_nat_gateway.
 
 resource "aws_vpc_security_group_egress_rule" "tasks_all" {
   security_group_id = aws_security_group.tasks.id
@@ -197,14 +161,7 @@ resource "aws_vpc_security_group_egress_rule" "rds_all" {
   ip_protocol       = "-1"
 }
 
-# ---------------------------------------------------------------------------
 # Private subnets, NAT gateways, VPC endpoints and flow logs.
-#
-# All of this is inert by default. It exists so that the cost decisions in
-# docs/cost-breakdown.md are switches rather than paragraphs — "I chose not to
-# spend $32/month on a NAT gateway" is a stronger claim when the NAT gateway is
-# one variable away and you can say exactly what it would cost.
-# ---------------------------------------------------------------------------
 
 locals {
   private_enabled = var.enable_private_subnets
@@ -243,9 +200,7 @@ resource "aws_nat_gateway" "this" {
   for_each = toset(local.nat_azs)
 
   allocation_id = aws_eip.nat[each.key].id
-  # The NAT lives in the PUBLIC subnet and serves the private one. Putting it
-  # in the private subnet is the classic mistake: it then has no route out
-  # itself, and every task hangs on its first ECR pull with no useful error.
+  # The NAT lives in the PUBLIC subnet and serves the private one.
   subnet_id = aws_subnet.public[each.key].id
 
   tags = merge(var.tags, { Name = "${var.name_prefix}-nat-${each.key}" })
@@ -258,9 +213,9 @@ resource "aws_route_table" "private" {
 
   vpc_id = aws_vpc.this.id
 
-  # A route table with no 0.0.0.0/0 route at all is the correct state when
-  # endpoints are used instead of NAT: traffic to AWS services goes through the
-  # endpoint, and there is genuinely nowhere else to go.
+  # A route table with no 0.0.0.0/0 route at all is the correct state when endpoints
+  # No 0.0.0.0/0 route is correct when endpoints are used instead of NAT:
+  # traffic to AWS services goes through the endpoint, and nowhere else.
   dynamic "route" {
     for_each = length(local.nat_azs) > 0 ? [1] : []
     content {
@@ -279,11 +234,8 @@ resource "aws_route_table_association" "private" {
   route_table_id = aws_route_table.private[each.key].id
 }
 
-# --- VPC endpoints ---------------------------------------------------------
-# The no-NAT way to run private subnets. Interface endpoints are billed per
-# endpoint per AZ per hour; the S3 gateway endpoint is free and is required
-# regardless, because ECR stores layers in S3 and an image pull without it
-# fails after authenticating, which is a confusing way to fail.
+# --- VPC endpoints --------------------------------------------------------- The
+# no-NAT way to run private subnets.
 
 resource "aws_security_group" "endpoints" {
   count = local.private_enabled && var.enable_vpc_endpoints ? 1 : 0

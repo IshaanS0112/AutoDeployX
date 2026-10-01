@@ -1,12 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# ---------------------------------------------------------------------------
 # AutoDeployX — React (Vite) build served by nginx.
-#
-# Build context is the SERVICE REPO ROOT. The only substantive difference from
-# the repo's own frontend Dockerfile is the nginx config: upstream proxies
-# /api/ to http://backend:8000/ (a compose service name). On ECS Fargate both
-# containers share one awsvpc network namespace, so the upstream is 127.0.0.1.
-# ---------------------------------------------------------------------------
 
 ARG NODE_VERSION=22
 
@@ -42,22 +35,13 @@ ENV GIT_SHA=${GIT_SHA}
 RUN rm -f /etc/nginx/conf.d/default.conf
 
 COPY --from=build /app/dist /usr/share/nginx/html
-# Staged into the build context by whatever is driving the build — the CI
-# workflow, seed-images.sh, local-up.sh or measure-image-size.sh — exactly the
-# way .dockerignore is (trap 14).
-#
-# It CANNOT be `COPY docker/nginx.ecs.conf`: the build context is the SERVICE
-# repo root, and the service repos have no docker/ directory. That path
-# resolves in this repo and nowhere the build actually runs, which is why it
-# only failed the first time someone built the image instead of reading it.
+# Staged into the build context by whatever is driving the build — the CI workflow,
+# seed-images.sh, local-up.sh or measure-image-size.sh — exactly the way
+# .dockerignore is (trap 14).
 COPY nginx.ecs.conf /etc/nginx/conf.d/default.conf
 
-# nginx:alpine ships a non-root `nginx` user but the stock image still starts
-# as root to bind :80 and drop privileges per-worker. Rebinding to :8080 to run
-# the master process unprivileged too would mean the ALB target group and every
-# doc has to know about the odd port; the worker processes are already
-# unprivileged, so this is left as the standard image behaviour and flagged
-# here rather than silently.
+# nginx:alpine ships a non-root `nginx` user but the stock image still starts as
+# root to bind :80 and drop privileges per-worker.
 
 # Write the deployed SHA where a human (or smoke-test.sh) can read it back off
 # a live URL without hitting the API.

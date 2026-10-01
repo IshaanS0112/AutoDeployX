@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
 # Post-deploy verification against the LIVE URL, from outside the VPC.
-#
-# The ALB health check already passed or the deploy would have failed — so this
-# is not a duplicate of it. It answers a different question: is the thing the
-# public internet reaches actually the commit we just deployed? A green ECS
-# rollout with a stale target group, a cached CDN, or the wrong listener port
-# all look fine from inside AWS and wrong from here.
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 SERVICE_URL="${SERVICE_URL:?SERVICE_URL is required}"

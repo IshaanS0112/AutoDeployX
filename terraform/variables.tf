@@ -83,9 +83,8 @@ variable "alert_email" {
   default     = ""
 }
 
-# --- Cost levers -----------------------------------------------------------
-# Every one of these exists because it moves the monthly bill. See
-# docs/cost-breakdown.md for what each is worth.
+# --- Cost levers ----------------------------------------------------------- Every
+# one of these exists because it moves the monthly bill.
 
 variable "use_fargate_spot" {
   description = "Run tasks on FARGATE_SPOT (~70% cheaper). Spot tasks can be reclaimed with a 2-minute warning; the service replaces them. Correct for a portfolio deployment, wrong for anything with an SLA."
@@ -208,20 +207,8 @@ variable "availability_zones" {
   default     = []
 }
 
-# ---------------------------------------------------------------------------
-# THE EXPENSIVE SWITCHES
-#
-# Everything in this block is OFF by default, and the default apply is
-# byte-identical to the stack documented in docs/cost-breakdown.md at
-# ~$0.033/hour.
-#
-# Each one of these was previously a row in the "deliberately not built" table.
-# They are built now, because "I chose not to spend $32/month on a NAT gateway"
-# is a stronger claim when the NAT gateway is one variable away and you can
-# state exactly what turning it on costs.
-#
-# `make cost ENV=<env>` prices whatever combination you have set.
-# ---------------------------------------------------------------------------
+# THE EXPENSIVE SWITCHES Everything in this block is OFF by default, and the default
+# apply is byte-identical to the stack documented in
 
 variable "enable_private_subnets" {
   description = "Move ECS tasks and RDS into private subnets. $0 on its own, but useless without NAT or endpoints below. This is the production-correct topology; the default is the cheap one."

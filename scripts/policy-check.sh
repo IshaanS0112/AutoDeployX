@@ -1,20 +1,10 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
-# Policy as code, in two layers.
-#
-#   1. checkov  — a generic AWS misconfiguration ruleset. Somebody else's
-#                 opinion, mostly correct, with a few findings suppressed here
-#                 for reasons written down rather than silently ignored.
-#   2. conftest — policy/*.rego, this project's rules about ITSELF. Every rule
-#                 corresponds to a claim in docs/architecture.md, so the claim
-#                 fails the build when it stops being true.
-#
-# Both parse the HCL directly. Neither needs an AWS account or a plan, which is
-# what makes this runnable on a fork pull request.
+# Policy as code, in two layers: checkov for generic AWS misconfiguration, and
+# policy/*.rego for this project's rules about itself. Both parse HCL directly,
+# so neither needs AWS credentials or a plan.
 #
 #   ./scripts/policy-check.sh              # both layers
 #   ./scripts/policy-check.sh --self-test  # prove the rules reject bad input
-# ---------------------------------------------------------------------------
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -23,9 +13,8 @@ cd "$(dirname "$0")/.."
 # it to an HCL parser is a confusing crash rather than a finding.
 IGNORE_PATTERN='.*\.terraform.*'
 
-# Findings suppressed, each with a reason. This is the honest form of a
-# suppression list: a reader can disagree with any line and the argument is
-# right there.
+# Findings suppressed, each with its reason. A bare list of check IDs is not
+# reviewable; these lines are the argument, so they stay.
 #
 # COST — this project's whole premise is that it runs for about $0.03/hour and
 # is destroyed between demos. Each of these buys something real and costs more

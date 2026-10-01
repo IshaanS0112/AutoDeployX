@@ -1,12 +1,8 @@
 name: Terraform
 
-# Infrastructure as REVIEWABLE code. A PR touching terraform/ gets a plan
-# posted as a comment, so the diff to production infrastructure is read before
-# it is applied — the same review gate application code already has.
-#
-# This workflow never applies. Apply is deliberately a local, human-run
-# operation for this project: an unattended apply that creates an RDS instance
-# or an ALB is a way to wake up to a bill.
+# Infrastructure as REVIEWABLE code. A PR touching terraform/ gets a plan posted as
+# a comment, so the diff to production infrastructure is read before it is applied —
+# the same review gate.
 
 on:
   pull_request:

@@ -1,26 +1,6 @@
-# AutoDeployX — local parity stack.
-#
-# Runs the SAME images the pipeline ships, from the same Dockerfiles and the
-# same build context, so "works locally" and "works on ECS" diverge in as few
-# places as possible.
-#
-# The important trick here is `network_mode: service:api` on the web container.
-# ECS Fargate tasks use awsvpc networking: every container in a task shares one
-# network namespace and talks over loopback. Compose normally gives each
-# container its own namespace, which would force a DIFFERENT nginx upstream
-# locally (`backend:8000`) than in production (`127.0.0.1:8000`) — two configs
-# to keep in sync, and the local one would stop catching production bugs.
-# Sharing the namespace reproduces awsvpc semantics exactly, so ONE nginx
-# config serves both. Published ports therefore live on `api`, which owns the
-# namespace, even though it is nginx inside `web` that is listening on :80.
-#
-# Assumed layout — service repos checked out beside this one:
-#   projects/
-#     AutoDeployX/
-#     FinSight-360/
-#     StrategySphere-AI/
-#
-# Usage: ./scripts/local-up.sh finsight        (wraps this file; see that script)
+# AutoDeployX — local parity stack. Runs the SAME images the pipeline ships, from
+# the same Dockerfiles and the same build context, so "works locally" and "works on
+# ECS" diverge in as few.
 
 name: autodeployx-local
 
