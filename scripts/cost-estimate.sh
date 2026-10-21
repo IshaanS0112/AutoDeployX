@@ -25,6 +25,7 @@ PRICE_FARGATE_ONDEMAND_TASK=24.50
 PRICE_RDS_T3_MICRO=13.10         # $0.018/hr, single-AZ
 PRICE_RDS_STORAGE_20GB=2.30
 PRICE_NAT_GATEWAY=32.85          # $0.045/hr, per gateway, before data
+PRICE_NAT_INSTANCE=3.07          # t4g.nano on-demand, ~$0.0042/hr
 PRICE_VPC_INTERFACE_ENDPOINT=7.20  # per endpoint per AZ
 PRICE_WAF_ACL=5.00
 PRICE_WAF_RULE_GROUP=1.00
@@ -53,6 +54,7 @@ spot=$(tfvar use_fargate_spot true)
 multi_az=$(tfvar rds_multi_az false)
 priv=$(tfvar enable_private_subnets false)
 nat=$(tfvar enable_nat_gateway false)
+nat_mode=$(tfvar nat_mode gateway)
 single_nat=$(tfvar single_nat_gateway true)
 endpoints=$(tfvar enable_vpc_endpoints false)
 flow=$(tfvar enable_flow_logs false)
@@ -87,8 +89,12 @@ optional_total=0
 opt() { add "$1" "$2" "$3"; optional_total="$(awk -v t="$optional_total" -v a="$2" 'BEGIN{printf "%.2f", t+a}')"; }
 
 if [ "$nat" = "true" ] && [ "$priv" = "true" ]; then
-  n=2; [ "$single_nat" = "true" ] && n=1
-  opt "NAT gateway × ${n}" "$(awk -v p="$PRICE_NAT_GATEWAY" -v n="$n" 'BEGIN{printf "%.2f", p*n}')" "OPT-IN · plus \$0.045/GB processed"
+  if [ "$nat_mode" = "instance" ]; then
+    opt "NAT instance (t4g.nano)" "$PRICE_NAT_INSTANCE" "OPT-IN · 10x cheaper, single point of failure"
+  else
+    n=2; [ "$single_nat" = "true" ] && n=1
+    opt "NAT gateway × ${n}" "$(awk -v p="$PRICE_NAT_GATEWAY" -v n="$n" 'BEGIN{printf "%.2f", p*n}')" "OPT-IN · plus \$0.045/GB processed"
+  fi
 fi
 if [ "$endpoints" = "true" ] && [ "$priv" = "true" ]; then
   opt "VPC interface endpoints × 10" "$(awk -v p="$PRICE_VPC_INTERFACE_ENDPOINT" 'BEGIN{printf "%.2f", p*10}')" "OPT-IN · 5 services × 2 AZs"

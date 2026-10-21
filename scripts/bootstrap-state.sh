@@ -24,16 +24,15 @@ terraform -chdir=terraform/bootstrap init -input=false
 terraform -chdir=terraform/bootstrap apply -auto-approve -input=false -var="aws_region=${REGION}"
 
 BUCKET="$(terraform -chdir=terraform/bootstrap output -raw state_bucket)"
-TABLE="$(terraform -chdir=terraform/bootstrap output -raw lock_table)"
 
 BACKEND_FILE="terraform/backend.${ENVIRONMENT}.hcl"
 
 cat > "$BACKEND_FILE" <<EOF
-bucket         = "${BUCKET}"
-key            = "${PROJECT}/${ENVIRONMENT}/terraform.tfstate"
-region         = "${REGION}"
-dynamodb_table = "${TABLE}"
-encrypt        = true
+bucket       = "${BUCKET}"
+key          = "${PROJECT}/${ENVIRONMENT}/terraform.tfstate"
+region       = "${REGION}"
+use_lockfile = true
+encrypt      = true
 EOF
 
 # Kept for backwards compatibility with anything that still says
@@ -48,7 +47,6 @@ cat "$BACKEND_FILE"
 echo
 echo "Set these as GitHub repository VARIABLES (Settings -> Secrets and variables -> Actions -> Variables):"
 echo "  TF_STATE_BUCKET = ${BUCKET}"
-echo "  TF_LOCK_TABLE   = ${TABLE}"
 echo
 echo "Next:"
 echo "  make init ENV=${ENVIRONMENT}"

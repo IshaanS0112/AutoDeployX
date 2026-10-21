@@ -52,9 +52,13 @@ resource "aws_ecs_task_definition" "this" {
   execution_role_arn = var.execution_role_arn # ECS agent: pull, log, resolve secrets
   task_role_arn      = var.task_role_arn      # the app's own identity
 
+  # ARM64, not X86_64. Graviton Fargate is about 20% cheaper for identical
+  # work, and both images are pure Python and Node with no native x86 wheels.
+  # The pipeline builds linux/arm64 to match — a mismatch here surfaces as
+  # "exec format error" in the task log, with the deploy otherwise looking fine.
   runtime_platform {
     operating_system_family = "LINUX"
-    cpu_architecture        = "X86_64"
+    cpu_architecture        = var.cpu_architecture
   }
 
   container_definitions = jsonencode([
@@ -191,4 +195,52 @@ resource "aws_ecs_service" "this" {
   }
 
   depends_on = [aws_cloudwatch_log_group.this]
+}
+
+# Target-tracking autoscaling. Off by default.
+#
+# desired_count = 1 was a listed weakness: a Spot reclaim is an outage and
+# there is no headroom for a traffic spike. This closes it without changing
+# the default bill, because min_capacity stays at desired_count.
+#
+# Target tracking, not step scaling: you state the CPU you want to sit at and
+# AWS works out the steps. Step scaling means picking thresholds and cooldowns
+# by hand, which is a lot of configuration to get wrong for the same outcome.
+#
+# IMPORTANT: scaling up multiplies database connections. The manifest's
+# connection budget is computed against desired_count, so raising max_capacity
+# without re-checking it is how a service scales itself into
+# "FATAL: remaining connection slots are reserved".
+resource "aws_appautoscaling_target" "this" {
+  count = var.enable_autoscaling ? 1 : 0
+
+  service_namespace  = "ecs"
+  resource_id        = "service/${split("/", var.cluster_arn)[1]}/${aws_ecs_service.this.name}"
+  scalable_dimension = "ecs:service:DesiredCount"
+
+  min_capacity = var.desired_count
+  max_capacity = var.autoscaling_max_capacity
+}
+
+resource "aws_appautoscaling_policy" "cpu" {
+  count = var.enable_autoscaling ? 1 : 0
+
+  name               = "${var.name_prefix}-${var.service_key}-cpu"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.this[0].service_namespace
+  resource_id        = aws_appautoscaling_target.this[0].resource_id
+  scalable_dimension = aws_appautoscaling_target.this[0].scalable_dimension
+
+  target_tracking_scaling_policy_configuration {
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+    target_value = var.autoscaling_cpu_target
+
+    # Scale out fast, scale in slowly. Scaling in too eagerly during a dip
+    # means scaling out again a minute later, and every scale-out pays the
+    # task's cold start twice.
+    scale_out_cooldown = 60
+    scale_in_cooldown  = 300
+  }
 }

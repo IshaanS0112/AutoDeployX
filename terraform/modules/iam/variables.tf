@@ -46,3 +46,21 @@ variable "migration_task_definition_arns" {
   type        = list(string)
   default     = []
 }
+
+variable "plan_allowed_subjects" {
+  description = "OIDC sub claims allowed to assume the READ-ONLY plan role. Pull requests, which the deploy role's trust policy deliberately excludes."
+  type        = list(string)
+  default     = []
+}
+
+variable "state_bucket_arns" {
+  description = "State bucket and its objects, so a plan can read state and take a lock. S3-native locking means a write to the lockfile, which is why PutObject and DeleteObject are here."
+  type        = list(string)
+  default     = ["*"]
+}
+
+variable "plan_readable_iam_arns" {
+  description = "IAM ARNs the read-only plan role may read \u2014 this project's own roles and OIDC provider, not the account's."
+  type        = list(string)
+  default     = ["*"]
+}

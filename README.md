@@ -1,5 +1,12 @@
 # AutoDeployX
 
+[![CI](https://github.com/IshaanS0112/AutoDeployX/actions/workflows/ci.yml/badge.svg)](https://github.com/IshaanS0112/AutoDeployX/actions/workflows/ci.yml)
+[![Terraform](https://github.com/IshaanS0112/AutoDeployX/actions/workflows/terraform-plan.yml/badge.svg)](https://github.com/IshaanS0112/AutoDeployX/actions/workflows/terraform-plan.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-C6F432?labelColor=0A0B0D)](LICENSE)
+[![Terraform 1.11+](https://img.shields.io/badge/Terraform-1.11%2B-9097A1?labelColor=0A0B0D&logo=terraform&logoColor=C6F432)](terraform/)
+[![ECS Fargate ARM64](https://img.shields.io/badge/ECS%20Fargate-ARM64-9097A1?labelColor=0A0B0D&logo=amazonwebservices&logoColor=C6F432)](docs/architecture.md)
+[![ADRs](https://img.shields.io/badge/ADRs-23-9097A1?labelColor=0A0B0D)](docs/adr/README.md)
+
 **A production CI/CD pipeline that deploys real services to real AWS.** Docker
 · GitHub Actions · Terraform · ECS Fargate · RDS · ALB · CloudWatch.
 
@@ -52,7 +59,7 @@ serving traffic — and it is what the pipeline's smoke test asserts on.
 | **Multi-stage Docker builds** | Builder stage discarded; no `pip`/`setuptools`/`curl` in the runtime image; non-root uid 10001; dependency layer before source for cache reuse; `.dockerignore` that keeps `.env` and `.git` out of the build context |
 | **GitHub Actions** | lint → pytest → buildx (with GHA layer cache) → Trivy → push to ECR tagged with the git SHA → deploy → poll health → smoke-test the live URL |
 | **OIDC auth to AWS** | **No `AWS_ACCESS_KEY_ID` exists anywhere in this repo.** Short-lived STS credentials, trust policy pinned to one repo and one branch |
-| **Terraform** | 8 modules — networking, ecr, iam, rds, alb, ecs-service, observability, budgets. S3 remote state + DynamoDB locking. Nothing console-clicked |
+| **Terraform** | 9 modules — networking, ecr, iam, rds, alb, ecs-service, migrations, observability, budgets. S3 remote state with **native S3 locking**, no DynamoDB table. Nothing console-clicked |
 | **Zero-downtime deploys** | New task starts alongside the old, ALB health-gates it, traffic shifts, old task drains |
 | **Automatic rollback** | ECS deployment circuit breaker, `rollback = true`. Not hand-rolled — see below |
 | **Real health checks** | `/health` opens a database connection and returns **503** if it fails, and reports the deployed commit SHA |
@@ -73,6 +80,10 @@ serving traffic — and it is what the pipeline's smoke test asserts on.
 | **Load shedding** | nginx `limit_req` on `/api/` at 20 r/s per IP, burst 40, returning 429. Static assets untouched — a page load legitimately fetches a dozen files at once |
 | **Audited database access** | `make db SERVICE=finsight` runs psql through ECS Exec on a live task: works with private subnets and no bastion, logs the session to SSM against an IAM principal, and the credential never reaches your shell |
 | **A restore drill, not just backups** | `make snapshot` before a risky migration; `make restore-drill` restores to a *new* instance to prove the snapshot is real. A backup nobody has restored is a hypothesis |
+| **ARM64 / Graviton** | ~20% cheaper Fargate for identical work. The pipeline builds `linux/arm64` to match — a mismatch shows up as `exec format error`, not as an architecture problem ([ADR 0019](docs/adr/0019-arm64-fargate.md)) |
+| **Autoscaling the budget knows about** | Target-tracking on CPU, off by default. Scaling out multiplies database connections, so `make lint` fails if `pool × (desired_count × max_capacity) × 2` exceeds `db.t3.micro`'s ~87 ([ADR 0020](docs/adr/0020-autoscaling-with-a-connection-ceiling.md)) |
+| **A plan cannot deploy** | Pull requests and the drift check assume a **read-only** role — Describe/Get/List, IAM scoped to this project's own roles, Secrets Manager metadata but never `GetSecretValue`. Apply is a separate role behind a protected environment ([ADR 0021](docs/adr/0021-split-plan-and-apply-roles.md)) |
+| **NAT at a tenth the cost** | `nat_mode = "instance"` runs a `t4g.nano` for ~$3/month against ~$32 for a managed gateway. It is a single point of failure and a host you patch, and the variable says so ([ADR 0023](docs/adr/0023-nat-instance-mode.md)) |
 | **Expensive options, off by default** | NAT gateway, private subnets, VPC endpoints, WAF, flow logs, ALB access logs, multi-AZ RDS, Performance Insights, enhanced monitoring — all built, all gated, each naming its price. Default apply is unchanged at ~$0.033/hour; everything on is ~$254/month, and `make cost` prints both |
 
 ---

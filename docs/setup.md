@@ -171,7 +171,7 @@ Variables). Variables, not secrets — none of these are sensitive:
 | `AWS_DEPLOY_ROLE_ARN` | `terraform output -raw github_deploy_role_arn` |
 | `ECS_CLUSTER` | `terraform output -raw ecs_cluster_name` |
 | `TF_STATE_BUCKET` | from step 1 |
-| `TF_LOCK_TABLE` | from step 1 |
+| `AWS_PLAN_ROLE_ARN` | `terraform output github_plan_role_arn` — the READ-ONLY role pull requests and the drift check assume |
 | `OPERATOR_CIDR` | same as tfvars |
 | `BUDGET_EMAIL` | same as tfvars |
 

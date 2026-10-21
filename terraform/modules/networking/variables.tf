@@ -122,3 +122,34 @@ variable "flow_log_retention_days" {
   type        = number
   default     = 7
 }
+
+variable "nat_mode" {
+  description = <<-EOT
+    How private subnets reach the internet when enable_nat_gateway is on.
+
+      "gateway"  ~$32/month per AZ. Managed, redundant within its AZ, no
+                 instance to patch. The production-correct answer.
+      "instance" ~$3/month. One t4g.nano doing NAT with source/destination
+                 checks off.
+
+    The instance is a SINGLE POINT OF FAILURE for outbound traffic and a host
+    you are responsible for patching. For a stack that is destroyed between
+    demos that is a reasonable trade; for anything with an SLA it is not.
+
+    A tenfold cost difference is worth being able to choose, and worth saying
+    plainly what the cheap option gives up.
+  EOT
+  type        = string
+  default     = "gateway"
+
+  validation {
+    condition     = contains(["gateway", "instance"], var.nat_mode)
+    error_message = "nat_mode must be \"gateway\" or \"instance\"."
+  }
+}
+
+variable "nat_instance_type" {
+  description = "t4g.nano is ARM, ~$3/month, and saturates well past what two Fargate tasks pulling images will generate."
+  type        = string
+  default     = "t4g.nano"
+}

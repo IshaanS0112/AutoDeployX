@@ -29,3 +29,9 @@ decision with no cost is not a decision, it is a preference.
 | [0015](0015-expensive-options-as-gated-switches.md) | Build the expensive options, default them off | Accepted |
 | [0016](0016-migrations-as-a-separate-pre-rollout-task.md) | Schema migrations as a separate task, before the rollout | Accepted |
 | [0017](0017-connection-budget-and-graceful-shutdown.md) | Size the connection pool against the instance, and drain in order | Accepted |
+| [0018](0018-peer-informed-changes.md) | What was taken from other repositories, and what was not | Accepted |
+| [0019](0019-arm64-fargate.md) | ARM64 Fargate instead of X86_64 | Accepted |
+| [0020](0020-autoscaling-with-a-connection-ceiling.md) | Autoscaling, bounded by the connection budget | Accepted |
+| [0021](0021-split-plan-and-apply-roles.md) | A read-only role for plans | Accepted |
+| [0022](0022-s3-native-state-locking.md) | S3-native state locking, no DynamoDB | Accepted |
+| [0023](0023-nat-instance-mode.md) | A NAT instance mode at a tenth the cost | Accepted |

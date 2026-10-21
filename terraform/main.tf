@@ -79,6 +79,7 @@ module "networking" {
   # docs/cost-breakdown.md and `make cost`.
   enable_private_subnets = var.enable_private_subnets
   enable_nat_gateway     = var.enable_nat_gateway
+  nat_mode               = var.nat_mode
   single_nat_gateway     = var.single_nat_gateway
   enable_vpc_endpoints   = var.enable_vpc_endpoints
   enable_flow_logs       = var.enable_flow_logs
@@ -169,8 +170,15 @@ module "alb" {
 module "iam" {
   source = "./modules/iam"
 
-  name_prefix      = local.name_prefix
-  allowed_subjects = var.github_allowed_refs
+  name_prefix           = local.name_prefix
+  allowed_subjects      = var.github_allowed_refs
+  plan_allowed_subjects = var.github_plan_allowed_refs
+
+  # Constructed, not referenced — same technique as the service ARNs (ADR 0007).
+  plan_readable_iam_arns = [
+    "arn:${local.partition}:iam::${local.account_id}:role/${local.name_prefix}-*",
+    "arn:${local.partition}:iam::${local.account_id}:oidc-provider/token.actions.githubusercontent.com",
+  ]
 
   ecr_repository_arns = module.ecr.repository_arns
   ecs_service_arns    = local.ecs_service_arns
@@ -241,10 +249,13 @@ module "service" {
   public_url        = module.alb.service_urls[each.key]
   extra_environment = each.value.env
 
-  db_pool_size            = each.value.db.pool_size
-  db_max_overflow         = each.value.db.max_overflow
-  db_pool_recycle_seconds = each.value.db.pool_recycle_seconds
-  db_pool_timeout_seconds = each.value.db.pool_timeout_seconds
+  cpu_architecture         = var.cpu_architecture
+  enable_autoscaling       = var.enable_autoscaling
+  autoscaling_max_capacity = var.autoscaling_max_capacity
+  db_pool_size             = each.value.db.pool_size
+  db_max_overflow          = each.value.db.max_overflow
+  db_pool_recycle_seconds  = each.value.db.pool_recycle_seconds
+  db_pool_timeout_seconds  = each.value.db.pool_timeout_seconds
 
   task_cpu           = each.value.task_cpu
   task_memory        = each.value.task_memory
@@ -272,6 +283,7 @@ module "migrations" {
   api_image_repository    = module.ecr.repository_urls["${var.project}/${each.key}-api"]
   database_url_secret_arn = module.rds.database_url_secret_arns[each.key]
   migration_command       = each.value.migrations.command
+  cpu_architecture        = var.cpu_architecture
 
   log_retention_days = var.log_retention_days
   tags               = local.common_tags

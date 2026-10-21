@@ -36,7 +36,9 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          # The read-only plan role. This job runs unattended on a schedule
+          # and only ever plans; it has no business holding write permissions.
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-drift-${{ github.run_id }}
 
@@ -62,7 +64,7 @@ jobs:
           terraform init -input=false \
             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
             -backend-config="region=${{ env.AWS_REGION }}" \
-            -backend-config="dynamodb_table=${{ vars.TF_LOCK_TABLE }}"
+            -backend-config="use_lockfile=true"
 
       - id: plan
         name: terraform plan -detailed-exitcode

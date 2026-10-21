@@ -38,3 +38,14 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+variable "cpu_architecture" {
+  description = "ARM64 (Graviton) is ~20% cheaper than X86_64 for the same work. The pipeline must build images for the matching platform."
+  type        = string
+  default     = "ARM64"
+
+  validation {
+    condition     = contains(["ARM64", "X86_64"], var.cpu_architecture)
+    error_message = "cpu_architecture must be ARM64 or X86_64."
+  }
+}

@@ -65,16 +65,20 @@ validate() {
 
   # THE CONNECTION BUDGET. db.t3.micro allows roughly 87 connections
   # (LEAST({DBInstanceClassMemory/ 9531392}, 5000) on 1GB).
-  local budget peak reserved=10
+  # AUTOSCALING_MAX multiplies the peak: a service that scales to N tasks holds
+  # N times the connections, and the rollout window still doubles that. Pass the
+  # same value as terraform's autoscaling_max_capacity, or the budget is checked
+  # against a task count the service can exceed on its own.
+  local budget peak reserved=10 scale="${AUTOSCALING_MAX:-1}"
   budget="${DB_MAX_CONNECTIONS:-87}"
-  peak="$(jq -r '
-    ([.services[] | (.db.pool_size + .db.max_overflow) * .desired_count * 2] | add)
+  peak="$(jq -r --argjson scale "$scale" '
+    ([.services[] | (.db.pool_size + .db.max_overflow) * (.desired_count * $scale) * 2] | add)
     + ([.services[] | select(.migrations.enabled)] | length)
   ' "$file")"
   if [ "$peak" -gt $((budget - reserved)) ]; then
     fail "connection budget: peak ${peak} against ~${budget} on db.t3.micro (${reserved} reserved for superuser and maintenance).
-       Peak = (pool_size + max_overflow) x desired_count x 2 for the 200% rollout window, plus one per migration task.
-       Lower pool_size, or move to a larger instance class."
+       Peak = (pool_size + max_overflow) x (desired_count x ${scale}) x 2 for the 200% rollout window, plus one per migration task.
+       Lower pool_size, lower autoscaling_max_capacity, or move to a larger instance class."
   fi
 
   local dupes
@@ -145,6 +149,20 @@ self_test() {
   check_rejects "missing db pool block"      'del(.services[0].db)'
   check_rejects "empty migration command"    '.services[0].migrations.command = []'
   check_rejects "pool exceeds db.t3.micro"   '.services[0].db.pool_size = 40'
+
+  # The same manifest that passes at one task must FAIL once autoscaling can
+  # run four of them. This is the whole point of threading the scale factor in.
+  echo "  ...and the budget must track autoscaling:"
+  set +e
+  ( AUTOSCALING_MAX=4 validate "${REPO_ROOT}/services/services.json" ) >/dev/null 2>&1
+  status=$?
+  set -e
+  if [ "$status" -eq 0 ]; then
+    echo "  FAIL  accepted a 4x scale-out that exceeds the connection budget"
+    failures=$((failures + 1))
+  else
+    echo "  ok    rejected: autoscaling_max_capacity of 4"
+  fi
 
   echo
   echo "And it must ACCEPT the real manifest:"

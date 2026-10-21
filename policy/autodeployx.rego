@@ -22,6 +22,13 @@ deny contains msg if {
 
 deny contains msg if {
 	some name
+	inst := input.resource.aws_instance[name][_]
+	not is_gated(inst)
+	msg := sprintf("aws_instance.%s: an ungated EC2 instance bills by the hour whether or not anyone chose it. Gate it behind a variable.", [name])
+}
+
+deny contains msg if {
+	some name
 	acl := input.resource.aws_wafv2_web_acl[name][_]
 	not is_gated(acl)
 	msg := sprintf("aws_wafv2_web_acl.%s: an ungated web ACL is ~$5/month base plus per-rule and per-request charges — more than the rest of this stack.", [name])

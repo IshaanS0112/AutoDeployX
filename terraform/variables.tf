@@ -269,3 +269,50 @@ variable "rds_enhanced_monitoring_interval" {
   type        = number
   default     = 0
 }
+
+variable "cpu_architecture" {
+  description = "ARM64 (Graviton) or X86_64. ARM64 is ~20% cheaper; the pipeline builds images to match. Changing this alone, without the matching image platform, fails at task start with an exec format error."
+  type        = string
+  default     = "ARM64"
+}
+
+variable "enable_autoscaling" {
+  description = "Target-tracking CPU autoscaling for the ECS services. Off by default. Fargate Spot is billed per task-second, so the cost is whatever scale-out actually runs \u2014 roughly $0.010/hour per extra task."
+  type        = bool
+  default     = false
+}
+
+variable "autoscaling_max_capacity" {
+  description = "Scale-out ceiling per service. Raising it multiplies the database connection peak; re-run `make lint` after changing it."
+  type        = number
+  default     = 2
+}
+
+variable "github_plan_allowed_refs" {
+  description = <<-EOT
+    OIDC subjects allowed to assume the READ-ONLY plan role.
+
+    Pull requests and the scheduled drift check, which github_allowed_refs
+    deliberately excludes.
+
+    A fork's pull_request subject is identical to a branch PR's, so the trust
+    policy CANNOT tell them apart. Read-only is not the same as safe to hand a
+    stranger: this policy can enumerate IAM roles and EC2 metadata across the
+    account, which is reconnaissance. The workflow therefore still skips the
+    plan job for forks — the role is the second layer, not the only one.
+  EOT
+  type        = list(string)
+  default = [
+    "repo:IshaanS0112/AutoDeployX:pull_request",
+    # The weekly drift check also only plans. A read-only role assumable from
+    # main is harmless, and it keeps a scheduled job that runs unattended out
+    # of the deploy role entirely.
+    "repo:IshaanS0112/AutoDeployX:ref:refs/heads/main",
+  ]
+}
+
+variable "nat_mode" {
+  description = "\"gateway\" (~$32/month per AZ, managed) or \"instance\" (~$3/month, one t4g.nano, a single point of failure you patch yourself). Only meaningful when enable_nat_gateway is true."
+  type        = string
+  default     = "gateway"
+}

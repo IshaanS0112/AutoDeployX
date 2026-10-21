@@ -46,6 +46,10 @@ jobs:
       - name: services.json is valid and complete
         # The validator lives in scripts/ rather than inline here, so it can be
         # run locally and, more importantly, tested. See --self-test below.
+        env:
+          # The ceiling autoscaling can reach, so the budget is checked against
+          # the task count the service can actually run, not the one it starts at.
+          AUTOSCALING_MAX: "2"
         run: ./scripts/validate-manifest.sh
 
       - name: ...and the validator actually rejects bad input

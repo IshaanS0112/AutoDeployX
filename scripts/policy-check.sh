@@ -105,12 +105,26 @@ IGNORE_PATTERN='.*\.terraform.*'
 #                  under next steps, not pretended away.
 #   CKV2_AWS_62  — S3 event notifications on the state bucket. There is nothing
 #                  downstream to notify.
+#   CKV_AWS_108  — "data exfiltration" on the read-only plan role. A terraform
+#                  plan refreshes every resource it manages, so Describe/List
+#                  on "*" is the job; AWS does not support resource-level
+#                  permissions for most Describe actions. What CAN be scoped
+#                  IS: iam:Get* is limited to this project's own roles, and
+#                  secretsmanager is metadata only — GetSecretValue is
+#                  deliberately absent. Fork PRs are skipped at the workflow,
+#                  because read-only is not the same as safe for a stranger.
+#   CKV2_AWS_41  — no IAM role on the NAT instance. It calls no AWS API, so an
+#                  instance profile would be an attachment point with nothing
+#                  behind it. Patching is by REPLACEMENT, not by login: the AMI
+#                  data source is `most_recent` and
+#                  user_data_replace_on_change is true, so `terraform apply`
+#                  rolls it onto a patched AMI.
 #   CKV_AWS_21   — versioning on the ALB access-log bucket. Access logs are
 #                  append-only: the ALB writes new objects and never overwrites
 #                  one, so versioning would double the storage bill to protect
 #                  against an overwrite that cannot happen. The state bucket,
 #                  where overwrites are the entire point, IS versioned.
-CHECKOV_SKIPS="CKV_AWS_23,CKV_AWS_18,CKV_AWS_144,CKV_AWS_145,CKV_AWS_158,CKV_AWS_338,CKV_AWS_378,CKV_AWS_103,CKV_AWS_150,CKV_AWS_91,CKV_AWS_2,CKV2_AWS_28,CKV_AWS_157,CKV_AWS_353,CKV_AWS_118,CKV_AWS_129,CKV_AWS_16,CKV2_AWS_30,CKV2_AWS_60,CKV_AWS_290,CKV_AWS_355,CKV_AWS_111,CKV_AWS_109,CKV_AWS_119,CKV_AWS_149,CKV_AWS_136,CKV_AWS_65,CKV_AWS_28,CKV2_AWS_11,CKV_AWS_17,CKV_AWS_130,CKV_AWS_333,CKV_AWS_260,CKV_AWS_293,CKV2_AWS_20,CKV_AWS_161,CKV_AWS_356,CKV2_AWS_5,CKV2_AWS_57,CKV2_AWS_62,CKV2_AWS_76,CKV_AWS_21"
+CHECKOV_SKIPS="CKV_AWS_23,CKV_AWS_18,CKV_AWS_144,CKV_AWS_145,CKV_AWS_158,CKV_AWS_338,CKV_AWS_378,CKV_AWS_103,CKV_AWS_150,CKV_AWS_91,CKV_AWS_2,CKV2_AWS_28,CKV_AWS_157,CKV_AWS_353,CKV_AWS_118,CKV_AWS_129,CKV_AWS_16,CKV2_AWS_30,CKV2_AWS_60,CKV_AWS_290,CKV_AWS_355,CKV_AWS_111,CKV_AWS_109,CKV_AWS_119,CKV_AWS_149,CKV_AWS_136,CKV_AWS_65,CKV_AWS_28,CKV2_AWS_11,CKV_AWS_17,CKV_AWS_130,CKV_AWS_333,CKV_AWS_260,CKV_AWS_293,CKV2_AWS_20,CKV_AWS_161,CKV_AWS_356,CKV2_AWS_5,CKV2_AWS_57,CKV2_AWS_62,CKV2_AWS_76,CKV_AWS_21,CKV_AWS_108,CKV2_AWS_41"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 

@@ -1,7 +1,7 @@
 # State backend bootstrap.
 
 terraform {
-  required_version = ">= 1.6.0"
+  required_version = ">= 1.11.0"
   required_providers {
     aws    = { source = "hashicorp/aws", version = "~> 5.60" }
     random = { source = "hashicorp/random", version = "~> 3.6" }
@@ -82,19 +82,17 @@ resource "aws_s3_bucket_lifecycle_configuration" "state" {
   }
 }
 
-resource "aws_dynamodb_table" "lock" {
-  name = "${var.project}-tfstate-lock"
-  # On-demand: this table sees a handful of writes per apply. Provisioned
-  # capacity would cost more than the entire rest of the bootstrap stack.
-  billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "LockID"
-
-  attribute {
-    name = "LockID"
-    type = "S"
-  }
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
+# No DynamoDB lock table.
+#
+# Terraform 1.10 added native S3 state locking: it writes a .tflock object
+# beside the state file and takes the lock with a conditional put, which S3
+# makes atomic. 1.11 made it stable.
+#
+# That removes a whole resource from the bootstrap stack, a second thing to
+# forget on teardown, and a second thing to grant in every IAM policy. The
+# guarantee is the same one DynamoDB gave: two concurrent applies cannot both
+# proceed.
+#
+# The trade: it needs Terraform >= 1.11 everywhere, including CI. The version
+# constraint above is what enforces that, and a stale terraform silently
+# falling back to no locking is the failure this prevents.

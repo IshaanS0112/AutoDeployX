@@ -51,7 +51,7 @@ lint: ## Gate G2 — actionlint, shellcheck, hadolint, manifest validation
 	shellcheck -x scripts/*.sh
 	hadolint --failure-threshold warning docker/Dockerfile.api
 	hadolint --failure-threshold warning docker/Dockerfile.frontend
-	./scripts/validate-manifest.sh
+	AUTOSCALING_MAX=2 ./scripts/validate-manifest.sh
 
 .PHONY: tf-lint
 tf-lint: ## Gate G3 — terraform fmt, validate, tflint

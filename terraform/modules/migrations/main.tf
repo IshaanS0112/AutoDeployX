@@ -23,9 +23,12 @@ resource "aws_ecs_task_definition" "this" {
   execution_role_arn = var.execution_role_arn
   task_role_arn      = var.task_role_arn
 
+  # ARM64, matching the service. A migration running on a different
+  # architecture than the service it migrates for is a difference with no
+  # reason to exist.
   runtime_platform {
     operating_system_family = "LINUX"
-    cpu_architecture        = "X86_64"
+    cpu_architecture        = var.cpu_architecture
   }
 
   container_definitions = jsonencode([

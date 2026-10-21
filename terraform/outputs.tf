@@ -65,3 +65,8 @@ output "deployed_services" {
     }
   }
 }
+
+output "github_plan_role_arn" {
+  description = "Read-only role for pull requests. Set as the repository variable AWS_PLAN_ROLE_ARN."
+  value       = module.iam.github_plan_role_arn
+}

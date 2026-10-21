@@ -66,8 +66,10 @@ jobs:
     name: plan
     needs: validate
     runs-on: ubuntu-latest
-    # A fork PR has no OIDC access to the account, and should not: a plan runs
-    # provider code and reads live state. Skip rather than fail.
+    # Fork PRs are still skipped. The plan role cannot CHANGE anything, but it
+    # can enumerate IAM roles and EC2 metadata across the account, and a fork's
+    # OIDC subject is indistinguishable from a branch PR's — so the trust
+    # policy cannot draw this line and the workflow has to.
     if: github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push'
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +80,10 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          # The PLAN role, not the deploy role. A plan reads; giving it write
+          # permissions was a privilege it never needed and a blast radius it
+          # did not have to carry.
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: gha-tfplan-${{ github.run_id }}
 
@@ -88,7 +93,7 @@ jobs:
           terraform init -input=false \
             -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
             -backend-config="region=${{ env.AWS_REGION }}" \
-            -backend-config="dynamodb_table=${{ vars.TF_LOCK_TABLE }}"
+            -backend-config="use_lockfile=true"
 
       - id: plan
         name: terraform plan

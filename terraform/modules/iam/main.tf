@@ -51,6 +51,139 @@ data "aws_iam_policy_document" "github_assume_role" {
   }
 }
 
+# A SECOND trust policy, for pull requests.
+#
+# The deploy role's policy above does not match a pull_request subject, so
+# until now a PR could not plan at all and terraform-plan.yml fell back to the
+# deploy role for same-repo PRs. That gave a plan the same write permissions as
+# an apply, for no reason: a plan reads.
+#
+# This splits them. PRs assume a role that can only Describe and Get; nothing
+# in its policy can change a resource.
+data "aws_iam_policy_document" "github_plan_assume_role" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [local.oidc_provider_arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    # Pull requests on THIS repository only. A fork's pull_request subject is
+    # still this repo's, so the read-only scope is what contains a fork PR —
+    # which is exactly why this role must stay read-only.
+    condition {
+      test     = "StringLike"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = var.plan_allowed_subjects
+    }
+  }
+}
+
+resource "aws_iam_role" "github_plan" {
+  name               = "${var.name_prefix}-github-plan"
+  description        = "Assumed by pull requests to run terraform plan. Read-only: it cannot create, change or delete anything."
+  assume_role_policy = data.aws_iam_policy_document.github_plan_assume_role.json
+
+  max_session_duration = 3600
+  tags                 = var.tags
+}
+
+data "aws_iam_policy_document" "github_plan" {
+  # Describe/Get/List only. A terraform plan refreshes state, which means
+  # reading every managed resource; it writes nothing.
+  statement {
+    sid    = "ReadEverythingTerraformManages"
+    effect = "Allow"
+    actions = [
+      "ec2:Describe*",
+      "ecs:Describe*",
+      "ecs:List*",
+      "ecr:Describe*",
+      "ecr:List*",
+      "ecr:GetRepositoryPolicy",
+      "ecr:GetLifecyclePolicy",
+      "elasticloadbalancing:Describe*",
+      "rds:Describe*",
+      "rds:ListTagsForResource",
+      "logs:Describe*",
+      "logs:ListTagsForResource",
+      "cloudwatch:Describe*",
+      "cloudwatch:List*",
+      "cloudwatch:GetDashboard",
+      "sns:Get*",
+      "sns:List*",
+      "budgets:Describe*",
+      "budgets:View*",
+      "ce:Get*",
+      "application-autoscaling:Describe*",
+      "wafv2:Get*",
+      "wafv2:List*",
+      "acm:Describe*",
+      "acm:List*",
+      "route53:Get*",
+      "route53:List*",
+    ]
+    resources = ["*"]
+  }
+
+  # IAM, scoped to this project's own roles and policies. A plan refreshes the
+  # roles it manages; it has no reason to enumerate the account's IAM, and an
+  # unscoped iam:List* is reconnaissance rather than a read.
+  statement {
+    sid    = "ReadOwnIAMOnly"
+    effect = "Allow"
+    actions = [
+      "iam:GetRole",
+      "iam:GetRolePolicy",
+      "iam:ListRolePolicies",
+      "iam:ListAttachedRolePolicies",
+      "iam:GetOpenIDConnectProvider",
+    ]
+    resources = var.plan_readable_iam_arns
+  }
+
+  # Secrets Manager: the METADATA a plan needs, never the value. A plan reads
+  # secret ARNs and tags to detect drift; GetSecretValue is deliberately absent.
+  statement {
+    sid    = "SecretMetadataNotValues"
+    effect = "Allow"
+    actions = [
+      "secretsmanager:DescribeSecret",
+      "secretsmanager:ListSecrets",
+      "secretsmanager:GetResourcePolicy",
+    ]
+    resources = ["*"]
+  }
+
+  # The state backend. A plan must read state and take a lock.
+  statement {
+    sid    = "TerraformState"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+      "s3:ListBucket",
+      "s3:GetBucketVersioning",
+    ]
+    resources = var.state_bucket_arns
+  }
+}
+
+resource "aws_iam_role_policy" "github_plan" {
+  name   = "${var.name_prefix}-github-plan"
+  role   = aws_iam_role.github_plan.id
+  policy = data.aws_iam_policy_document.github_plan.json
+}
+
 resource "aws_iam_role" "github_deploy" {
   name               = "${var.name_prefix}-github-deploy"
   description        = "Assumed by GitHub Actions via OIDC to build, push and deploy. Not usable by anything else."

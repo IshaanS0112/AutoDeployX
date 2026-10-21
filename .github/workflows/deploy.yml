@@ -165,6 +165,13 @@ jobs:
           echo "--- build context excludes ---"
           cat service/.dockerignore
 
+      - name: Set up QEMU for cross-architecture builds
+        # The runner is x86_64 and the tasks run on Graviton. Without this,
+        # buildx cannot emulate arm64 and the build fails at the first RUN.
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - uses: docker/setup-buildx-action@v3
 
       - uses: aws-actions/configure-aws-credentials@v4
@@ -187,6 +194,7 @@ jobs:
           # Loaded into the local daemon first, not pushed. Trivy scans it
           # here; if it fails, nothing ever reaches the registry. Scanning
           # after the push means the vulnerable image is already pullable.
+          platforms: linux/arm64
           load: true
           push: false
           tags: local/${{ matrix.key }}-api:${{ needs.plan.outputs.short_sha }}
@@ -204,6 +212,7 @@ jobs:
         with:
           context: service
           file: pipeline/docker/Dockerfile.frontend
+          platforms: linux/arm64
           load: true
           push: false
           tags: local/${{ matrix.key }}-web:${{ needs.plan.outputs.short_sha }}

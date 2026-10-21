@@ -90,3 +90,32 @@ variable "db_pool_timeout_seconds" {
   type        = number
   default     = 10
 }
+
+variable "cpu_architecture" {
+  description = "ARM64 (Graviton) is ~20% cheaper than X86_64 for the same work. The pipeline must build images for the matching platform."
+  type        = string
+  default     = "ARM64"
+
+  validation {
+    condition     = contains(["ARM64", "X86_64"], var.cpu_architecture)
+    error_message = "cpu_architecture must be ARM64 or X86_64."
+  }
+}
+
+variable "enable_autoscaling" {
+  description = "Target-tracking autoscaling on CPU. Off by default: min_capacity equals desired_count, so turning it on changes nothing until load arrives. Scaling out multiplies database connections — re-check the manifest's connection budget before raising max_capacity."
+  type        = bool
+  default     = false
+}
+
+variable "autoscaling_max_capacity" {
+  description = "Ceiling for scale-out. 2 by default, which doubles the connection peak and still fits db.t3.micro's ~87 limit."
+  type        = number
+  default     = 2
+}
+
+variable "autoscaling_cpu_target" {
+  description = "Average CPU to hold, as a percentage. 65 leaves headroom for a spike to be absorbed while the new task is still starting."
+  type        = number
+  default     = 65
+}

@@ -167,7 +167,10 @@ locals {
   private_enabled = var.enable_private_subnets
   # One NAT per AZ, or one shared. Nothing is created unless private subnets
   # are on — a NAT gateway attached to nothing is $32/month of scenery.
-  nat_azs = (local.private_enabled && var.enable_nat_gateway
+  use_nat_gateway  = var.enable_nat_gateway && var.nat_mode == "gateway"
+  use_nat_instance = var.enable_nat_gateway && var.nat_mode == "instance"
+
+  nat_azs = (local.private_enabled && local.use_nat_gateway
     ? (var.single_nat_gateway ? slice(local.azs, 0, 1) : local.azs)
   : [])
 }
@@ -221,6 +224,14 @@ resource "aws_route_table" "private" {
     content {
       cidr_block     = "0.0.0.0/0"
       nat_gateway_id = aws_nat_gateway.this[var.single_nat_gateway ? local.nat_azs[0] : each.key].id
+    }
+  }
+
+  dynamic "route" {
+    for_each = local.use_nat_instance && local.private_enabled ? [1] : []
+    content {
+      cidr_block           = "0.0.0.0/0"
+      network_interface_id = aws_instance.nat[0].primary_network_interface_id
     }
   }
 
@@ -351,4 +362,98 @@ resource "aws_flow_log" "this" {
   iam_role_arn    = aws_iam_role.flow[0].arn
 
   tags = merge(var.tags, { Name = "${var.name_prefix}-flow" })
+}
+
+# NAT instance: the ~$3/month alternative to a ~$32/month managed gateway.
+#
+# What it gives up, stated rather than buried: it is one instance, so it is a
+# single point of failure for every outbound connection from the private
+# subnets, and it is a host somebody has to patch. A managed gateway is neither.
+
+data "aws_ami" "nat" {
+  count = local.use_nat_instance && local.private_enabled ? 1 : 0
+
+  most_recent = true
+  owners      = ["amazon"]
+
+  filter {
+    name   = "name"
+    values = ["al2023-ami-2023.*-arm64"]
+  }
+}
+
+resource "aws_security_group" "nat_instance" {
+  count = local.use_nat_instance && local.private_enabled ? 1 : 0
+
+  name        = "${var.name_prefix}-nat"
+  description = "NAT instance: forwards outbound traffic from the private subnets"
+  vpc_id      = aws_vpc.this.id
+
+  tags = merge(var.tags, { Name = "${var.name_prefix}-nat" })
+}
+
+resource "aws_vpc_security_group_ingress_rule" "nat_from_vpc" {
+  count = local.use_nat_instance && local.private_enabled ? 1 : 0
+
+  security_group_id = aws_security_group.nat_instance[0].id
+  description       = "All protocols from inside the VPC only"
+  cidr_ipv4         = var.vpc_cidr
+  ip_protocol       = "-1"
+}
+
+resource "aws_vpc_security_group_egress_rule" "nat_out" {
+  count = local.use_nat_instance && local.private_enabled ? 1 : 0
+
+  security_group_id = aws_security_group.nat_instance[0].id
+  description       = "Outbound to anywhere — this is what the instance exists to do"
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "-1"
+}
+
+resource "aws_instance" "nat" {
+  count = local.use_nat_instance && local.private_enabled ? 1 : 0
+
+  ami           = data.aws_ami.nat[0].id
+  instance_type = var.nat_instance_type
+  subnet_id     = aws_subnet.public[local.azs[0]].id
+
+  vpc_security_group_ids      = [aws_security_group.nat_instance[0].id]
+  associate_public_ip_address = true
+
+  # Without this the VPC drops every packet the instance forwards, because
+  # the source address is not its own. This one attribute is what makes an
+  # ordinary EC2 instance a NAT.
+  source_dest_check = false
+
+  # IMDSv2 only. The instance has no role attached, but a NAT sits in a public
+  # subnet forwarding traffic, and v1's un-authenticated metadata endpoint is
+  # the classic SSRF pivot.
+  metadata_options {
+    http_tokens                 = "required"
+    http_endpoint               = "enabled"
+    http_put_response_hop_limit = 1
+  }
+
+  root_block_device {
+    encrypted   = true
+    volume_size = 8
+    volume_type = "gp3"
+  }
+
+  user_data_replace_on_change = true
+  user_data                   = <<-EOT
+    #!/bin/bash
+    set -euo pipefail
+    # Masquerade everything arriving from the VPC out of the primary interface.
+    IFACE="$(ip -o -4 route show to default | awk '{print $5}')"
+    sysctl -w net.ipv4.ip_forward=1
+    printf 'net.ipv4.ip_forward = 1\n' > /etc/sysctl.d/99-nat.conf
+    dnf install -y iptables-services
+    iptables -t nat -A POSTROUTING -o "$IFACE" -s ${var.vpc_cidr} -j MASQUERADE
+    iptables -F FORWARD
+    service iptables save
+    systemctl enable --now iptables
+  EOT
+
+  tags = merge(var.tags, { Name = "${var.name_prefix}-nat" })
 }
